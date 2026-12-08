@@ -33,3 +33,7 @@ The four samples are **not expert-verified**. No live payment, email verificatio
 ## Contributing
 
 Open an issue describing the historical source or technical improvement. Submit original work and audio you have permission to share; include bibliographic evidence and disclose uncertainty. Do not upload personal data, copyrighted books, or unlicensed recordings. Code and content licenses are pending owner approval; no blanket license is granted yet.
+
+## Deployment preview
+
+See [manual deployment](docs/DEPLOYMENT.md). Install dependencies with `npm install`. The hosted preview uses PostgreSQL and disables audio and public registration by default via the Render blueprint. Email verification/reset and Vercel proxy configuration remain pending. Existing local SQLite data is not automatically transferred.
