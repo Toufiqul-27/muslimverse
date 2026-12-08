@@ -22,7 +22,7 @@ On Linux/macOS use `ADMIN_EMAIL=admin@example.com ADMIN_PASSWORD='your-unique-pa
 
 - Responsive public encyclopedia, search, timeline, bookmarks (browser-local), audio library and four sample articles with synthetic MP3 narration and suggested references.
 - Account registration/login, scrypt password hashes, server-side sessions, server-side role checks.
-- Persistent community task claiming, submission with article/reference URL/transcript and MP3 upload (10 MB maximum), approval/publishing, published article visibility, protected unpublished media.
+- Persistent community task claiming, written-only, audio-only or combined submissions with references; audio requires transcript and MP3 upload (10 MB maximum); optional narration link to a published community article, approval/publishing, published article visibility, protected unpublished media.
 - Admin user role controls and audit trail; moderator can inspect queue; reviewer approves, publisher publishes. Admin cannot review own work.
 - Donation sandbox (no money collected).
 

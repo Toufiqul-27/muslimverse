@@ -18,6 +18,15 @@ test('registration, permissions, contribution, audio, publishing and audit',asyn
  let rows=await call('submissions',undefined,member.cookie);let audio=rows.data[0].audio;assert.equal((await fetch(root+'/media/'+audio)).status,404);
  assert.equal((await call('review/'+id,{status:'Approved'},member.cookie)).status,403);assert.equal((await call('review/'+id,{status:'Published'},admin.cookie)).status,409);
  assert.equal((await call('review/'+id,{status:'Approved'},admin.cookie)).status,200);assert.equal((await call('review/'+id,{status:'Published'},admin.cookie)).status,200);assert.equal((await call('articles')).data.length,1);assert.equal((await fetch(root+'/media/'+audio)).status,200);assert.ok((await call('admin/audit',undefined,admin.cookie)).data.length>=3);
+ const written=await call('submissions',{...draft,trans:'',audio:''},member.cookie);assert.equal(written.status,201);
+ assert.equal((await call('submissions',{...draft,body:'',audio:'',trans:''},member.cookie)).status,400);
+ assert.equal((await call('submissions',{...draft,body:'',trans:''},member.cookie)).status,400);
+ assert.equal((await call('review/'+written.data.id,{status:'Approved'},admin.cookie)).status,200);
+ assert.equal((await call('review/'+written.data.id,{status:'Published'},admin.cookie)).status,200);
+ const narration=await call('submissions',{...draft,body:'',parent_id:written.data.id},member.cookie);assert.equal(narration.status,201);
+ assert.equal((await call('review/'+narration.data.id,{status:'Approved'},admin.cookie)).status,200);
+ assert.equal((await call('review/'+narration.data.id,{status:'Published'},admin.cookie)).status,200);
+ const published=(await call('articles')).data;assert.equal(published.find(x=>x.id===written.data.id).audio,'');assert.equal(published.find(x=>x.id===narration.data.id).parent_id,written.data.id);
  assert.equal((await call('logout',{},member.cookie)).status,200);assert.equal((await call('me',undefined,member.cookie)).data.user,null);
  }finally{p.kill();await new Promise(ok=>p.once('exit',ok));rmSync(dir,{recursive:true,force:true})}
 });
