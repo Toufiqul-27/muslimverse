@@ -1,8 +1,10 @@
 # Muslimverse
 
-**Every history has a story. Every story has a source.**
-
 An early full-stack prototype of a community-supported Islamic history encyclopedia with audio storytelling, references, and editorial review. Bengali-first; public reading is free.
+
+## Editorial workflow
+
+Contributors submit articles or audio with a transcript and references. Reviewers approve submissions, and publishers make approved work visible to readers. Server-side sessions and role checks protect unpublished material.
 
 ## Quick start
 
