@@ -26,6 +26,7 @@ On Linux/macOS use `ADMIN_EMAIL=admin@example.com ADMIN_PASSWORD='your-unique-pa
 - Account registration/login, scrypt password hashes, server-side sessions, server-side role checks.
 - Persistent community task claiming, written-only, audio-only or combined submissions with references; audio requires transcript and MP3 upload (10 MB maximum); optional narration link to a published community article, approval/publishing, published article visibility, protected unpublished media.
 - Admin user role controls and audit trail; moderator can inspect queue; reviewer approves, publisher publishes. Admin cannot review own work.
+- Signed-in contributors can submit written personal experiences from **অভিজ্ঞতা** using a chosen display name or leaving it blank. Publication requires consent. Reviewers can request changes with feedback, and authors can revise and resubmit. Published experiences have shareable URLs under `/experiences`.
 - Donation sandbox (no money collected).
 
 ## Not production ready
