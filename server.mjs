@@ -32,7 +32,32 @@ if(path==='/api/tasks'&&method==='GET')return json(res,200,(await db.prepare('SE
 if(/^\/api\/tasks\/\d+$/.test(path)&&method==='POST'){requireRole(u,['member','writer','moderator','reviewer','publisher','admin']);let id=Number(path.split('/').pop());let t=(await db.prepare('SELECT * FROM tasks WHERE id=?').get(id));if(!t)fail(404,'Task not found');if(t.assignee&&t.assignee!==u.id)fail(409,'Already claimed');(await db.prepare('UPDATE tasks SET assignee=? WHERE id=?').run(t.assignee?null:u.id,id));return json(res,200,{ok:true})}
 if(path==='/api/submissions'&&method==='GET'){requireRole(u,['member','writer','moderator','reviewer','publisher','admin']);return json(res,200,['member','writer'].includes(u.role)?(await db.prepare('SELECT * FROM articles WHERE author=?').all(u.id)):(await db.prepare('SELECT * FROM articles ORDER BY id DESC').all()))}
 if(path==='/api/submissions'&&method==='POST'){requireRole(u,['member','writer','moderator','reviewer','publisher','admin']);let b=await body(req);if(writtenOnly&&(b.audio||b.trans||b.parent_id))fail(400,'Audio submissions are temporarily disabled');let title=field(b.title,'title',200),text=b.body?field(b.body,'article'):'',ref=field(b.ref,'reference',2000),trans=b.trans?field(b.trans,'transcript'):'',cat=field(b.cat||'Community','category',80),url=field(b.url,'source URL',2000);let parsed;try{parsed=new URL(url)}catch{fail(400,'Invalid reference URL')}if(!['http:','https:'].includes(parsed.protocol))fail(400,'Source URL must be HTTP(S)');let parent=null;if(b.parent_id!=null){if(!Number.isSafeInteger(b.parent_id)||!(await db.prepare("SELECT id FROM articles WHERE id=? AND status='Published' AND body<>'' AND parent_id IS NULL").get(b.parent_id)))fail(400,'Select a published written history');parent=b.parent_id;if(text||!b.audio)fail(400,'Linked narration must be audio-only')}if(!text&&!b.audio)fail(400,'Article or audio required');if(b.audio&&!trans)fail(400,'Audio transcript required');if(!b.audio&&trans)fail(400,'Transcript requires audio');let file='';if(b.audio){let raw=field(b.audio,'audio',14_000_000);if(!/^[A-Za-z0-9+/]+={0,2}$/.test(raw))fail(400,'Invalid audio data');let audio=Buffer.from(raw,'base64');if(audio.length>10_000_000||audio.length<4||!(audio.subarray(0,3).toString()==='ID3'||(audio[0]===255&&(audio[1]&224)===224)))fail(400,'MP3 audio required (max 10 MB)');file=randomBytes(24).toString('hex')+'.mp3';writeFileSync(resolve(dir,file),audio)}let r=(await db.prepare('INSERT INTO articles(author,title,body,ref,url,trans,audio,cat,parent_id) VALUES(?,?,?,?,?,?,?,?,?)').run(u.id,title,text,ref,url,trans,file,cat,parent));await audit(u.id,'submit',Number(r.lastInsertRowid));return json(res,201,{id:Number(r.lastInsertRowid)})}
-if(/^\/api\/review\/\d+$/.test(path)&&method==='POST'){requireRole(u,['reviewer','publisher','admin']);let id=Number(path.split('/').pop()),b=await body(req),a=(await db.prepare('SELECT * FROM articles WHERE id=?').get(id));if(!a)fail(404,'Submission not found');if(a.author===u.id)fail(403,'Cannot review own work');if(b.status==='Published'){requireRole(u,['publisher','admin']);if(a.status!=='Approved')fail(409,'Approval required')}else{requireRole(u,['reviewer','admin']);if(a.status!=='Under review'||!['Approved','Rejected','Revision required'].includes(b.status))fail(409,'Invalid transition')}(await db.prepare('UPDATE articles SET status=?,reviewer=? WHERE id=?').run(b.status,u.id,id));await audit(u.id,b.status,id);return json(res,200,{ok:true})}
+if(/^\/api\/review\/\d+$/.test(path)&&method==='POST'){
+  requireRole(u,['reviewer','publisher','admin']);
+  const id = Number(path.split('/').pop());
+  const { status } = await body(req);
+  const article = await db.prepare('SELECT * FROM articles WHERE id=?').get(id);
+  if (!article) fail(404, 'Submission not found');
+  if (article.author === u.id) fail(403, 'Cannot review own work');
+
+  let reviewer = article.reviewer;
+  if (status === 'Published') {
+    requireRole(u, ['publisher', 'admin']);
+    if (article.status !== 'Approved') fail(409, 'Approval required');
+  } else {
+    requireRole(u, ['reviewer', 'admin']);
+    if (article.status !== 'Under review' || !['Approved', 'Rejected', 'Revision required'].includes(status)) {
+      fail(409, 'Invalid transition');
+    }
+    reviewer = u.id;
+  }
+
+  const result = await db.prepare('UPDATE articles SET status=?,reviewer=? WHERE id=? AND status=?')
+    .run(status, reviewer, id, article.status);
+  if (!result.changes) fail(409, 'Submission status changed');
+  await audit(u.id, status, id);
+  return json(res, 200, {ok:true});
+}
 if(path==='/api/admin/users'&&method==='GET'){requireRole(u,['admin']);return json(res,200,(await db.prepare('SELECT id,email,role FROM users').all()))}
 if(/^\/api\/admin\/users\/\d+$/.test(path)&&method==='POST'){requireRole(u,['admin']);let id=Number(path.split('/').pop()),b=await body(req);if(id===u.id||!['member','writer','moderator','reviewer','publisher'].includes(b.role))fail(400,'Invalid role change');(await db.prepare("UPDATE users SET role=? WHERE id=? AND role!='admin'").run(b.role,id));await audit(u.id,'role:'+b.role,id);return json(res,200,{ok:true})}
 if(path==='/api/admin/audit'&&method==='GET'){requireRole(u,['admin']);return json(res,200,(await db.prepare('SELECT * FROM audit ORDER BY id DESC LIMIT 100').all()))}
