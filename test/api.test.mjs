@@ -4,7 +4,7 @@ import {spawn} from 'node:child_process';
 import {mkdtempSync,rmSync,readFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-test('registration, permissions, contribution, audio, publishing and audit',async()=>{
+test('registration, permissions, editorial workflows and audit',async(t)=>{
  const dir=mkdtempSync(join(tmpdir(),'mv-'));const p=spawn(process.execPath,['server.mjs'],{env:{...process.env,DATA_DIR:dir,PORT:'0',ADMIN_EMAIL:'admin@example.test',ADMIN_PASSWORD:'test-admin-password-123'},stdio:['ignore','pipe','pipe']});
  try{const port=await new Promise((ok,bad)=>{let timer=setTimeout(()=>bad(Error('startup timed out')),5000);p.stdout.on('data',d=>{let m=String(d).match(/listening on (\d+)/);if(m){clearTimeout(timer);ok(m[1])}});p.once('exit',()=>{clearTimeout(timer);bad(Error('server exited'))})});let root='http://127.0.0.1:'+port;
  const call=async(path,body,cookie)=>{let r=await fetch(root+'/api/'+path,{method:body===undefined?'GET':'POST',headers:{...(body!==undefined?{'Content-Type':'application/json'}:{}),...(cookie?{Cookie:cookie}:{})},body:body===undefined?undefined:JSON.stringify(body)});return {status:r.status,data:await r.json(),cookie:r.headers.get('set-cookie')?.split(';')[0]}};
@@ -67,6 +67,84 @@ test('registration, permissions, contribution, audio, publishing and audit',asyn
  for (const id of [written.data.id, narration.data.id]) {
    assert.equal(reviewedSubmissions.find(article => article.id === id).reviewer, reviewerAccount.data.user.id);
  }
+ await t.test('members can revise and publish a consented personal experience through the editorial queue', async () => {
+   const draft = {
+     kind: 'experience',
+     title: 'বাগেরহাটের স্মৃতি',
+     body: 'পরিবারের সঙ্গে প্রথমবার বাগেরহাট গিয়েছিলাম।',
+     display_name: 'একজন ভ্রমণকারী',
+     consent: true
+   };
+   const moderator = await call('register', {email: 'moderator@example.test', password: 'test-moderator-password'});
+   assert.equal(moderator.status, 200);
+   assert.equal((await call('admin/users/' + moderator.data.user.id, {role: 'moderator'}, admin.cookie)).status, 200);
+
+   assert.equal((await call('submissions', draft)).status, 401);
+   assert.equal((await call('submissions', {...draft, consent: false}, narrator.cookie)).status, 400);
+   assert.equal((await call('submissions', {...draft, audio: linkedDraft.audio}, narrator.cookie)).status, 400);
+   const submission = await call('submissions', draft, narrator.cookie);
+   assert.equal(submission.status, 201);
+   const {id} = submission.data;
+   const publicPath = 'experiences/' + id;
+   const reviewPath = 'review/' + id;
+   const resubmitPath = 'submissions/' + id + '/resubmit';
+   assert.deepEqual((await call('experiences')).data, []);
+   assert.equal((await call(publicPath)).status, 404);
+   assert.equal((await fetch(root + '/' + publicPath)).status, 404);
+   assert.equal((await call('submissions', undefined, member.cookie)).data.some(article => article.id === id), false);
+   const moderationQueue = (await call('submissions', undefined, moderator.cookie)).data;
+   assert.equal(moderationQueue.find(article => article.id === id).kind, 'experience');
+   assert.equal((await call(reviewPath, {status: 'Approved'}, moderator.cookie)).status, 403);
+   assert.equal((await call(reviewPath, {status: 'Published'}, publisher)).status, 409);
+
+   const note = 'স্মৃতির সময়টা আনুমানিক হলে সেটি উল্লেখ করুন।';
+   assert.equal((await call(reviewPath, {status: 'Revision required'}, reviewer)).status, 400);
+   assert.equal((await call(reviewPath, {status: 'Revision required', note}, reviewer)).status, 200);
+   const ownSubmissions = (await call('submissions', undefined, narrator.cookie)).data;
+   assert.equal(ownSubmissions.find(article => article.id === id).review_note, note);
+   const revision = {...draft, body: 'ছোটবেলায় পরিবারের সঙ্গে প্রথমবার বাগেরহাট গিয়েছিলাম।'};
+   assert.equal((await call(resubmitPath, revision, member.cookie)).status, 404);
+   assert.equal((await call(resubmitPath, {...revision, consent: false}, narrator.cookie)).status, 400);
+   assert.equal((await call(resubmitPath, revision, narrator.cookie)).status, 200);
+   assert.equal((await call(resubmitPath, revision, narrator.cookie)).status, 409);
+   const revisedSubmissions = (await call('submissions', undefined, reviewer)).data;
+   const revised = revisedSubmissions.find(article => article.id === id);
+   assert.equal(revised.status, 'Under review');
+   assert.equal(revised.review_note, null);
+   assert.equal(revised.reviewer, null);
+
+   assert.equal((await call(reviewPath, {status: 'Approved'}, reviewer)).status, 200);
+   assert.equal((await call(publicPath)).status, 404);
+   assert.equal((await call(reviewPath, {status: 'Published'}, reviewer)).status, 403);
+   assert.equal((await call(reviewPath, {status: 'Published'}, publisher)).status, 200);
+   assert.equal((await call(resubmitPath, revision, narrator.cookie)).status, 409);
+   const publishedExperience = await call(publicPath);
+   assert.equal(publishedExperience.status, 200);
+   assert.equal(publishedExperience.data.body, revision.body);
+   assert.equal(publishedExperience.data.display_name, draft.display_name);
+   assert.deepEqual(Object.keys(publishedExperience.data).sort(), ['body', 'created', 'display_name', 'id', 'title']);
+   assert.deepEqual((await call('experiences')).data, [{
+     id, title: draft.title, display_name: draft.display_name, excerpt: revision.body
+   }]);
+   assert.equal((await fetch(root + '/' + publicPath)).status, 200);
+   assert.equal((await call('articles')).data.some(article => article.id === id), false);
+   assert.equal((await call('submissions', {...linkedDraft, parent_id: id}, narrator.cookie)).status, 400);
+   assert.ok((await call('admin/audit', undefined, admin.cookie)).data.some(event =>
+     event.target === id && event.action === 'resubmit' && event.actor === narrator.data.user.id
+   ));
+
+   const anonymous = await call('submissions', {...draft, title: 'নামহীন স্মৃতি', display_name: ' '}, narrator.cookie);
+   assert.equal(anonymous.status, 201);
+   const anonymousReview = 'review/' + anonymous.data.id;
+   assert.equal((await call(anonymousReview, {status: 'Approved'}, reviewer)).status, 200);
+   assert.equal((await call(anonymousReview, {status: 'Published'}, publisher)).status, 200);
+   assert.equal((await call('experiences/' + anonymous.data.id)).data.display_name, null);
+
+   const rejected = await call('submissions', {...draft, title: 'অপ্রকাশিত স্মৃতি'}, narrator.cookie);
+   assert.equal(rejected.status, 201);
+   assert.equal((await call('review/' + rejected.data.id, {status: 'Rejected', note}, reviewer)).status, 200);
+   assert.equal((await call('experiences/' + rejected.data.id)).status, 404);
+ });
  assert.equal((await call('logout',{},member.cookie)).status,200);assert.equal((await call('me',undefined,member.cookie)).data.user,null);
  }finally{p.kill();await new Promise(ok=>p.once('exit',ok));rmSync(dir,{recursive:true,force:true})}
 });
