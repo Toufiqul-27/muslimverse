@@ -210,7 +210,7 @@ test('invite-only registration, administrator MFA, origin checks and password ro
   const secret = generateSecret();
   const admin = {email:'admin@example.test',password:'test-admin-password-123'};
   const child = spawn(process.execPath, ['server.mjs'], {env:{...process.env,
-    DATA_DIR:dir,PORT:'0',INVITE_ONLY:'1',ADMIN_EMAIL:admin.email,ADMIN_PASSWORD:admin.password,ADMIN_TOTP_SECRET:secret
+    DATA_DIR:dir,PORT:'0',INVITE_ONLY:'1',PUBLIC_SIGNUP:'1',ADMIN_EMAIL:admin.email,ADMIN_PASSWORD:admin.password,ADMIN_TOTP_SECRET:secret
   },stdio:['ignore','pipe','inherit']});
   try {
     const port = await new Promise((resolve,reject) => {
@@ -257,6 +257,34 @@ test('invite-only registration, administrator MFA, origin checks and password ro
     assert.equal((await call('me', undefined, memberCookie)).data.user, null);
     assert.equal((await call('login', contributor)).status, 401);
     assert.equal((await call('login', {...contributor,password})).status, 200);
+    const visitor = {username:'public-traveller',password:'public-visitor-password-123',communityConsent:true,role:'admin'};
+    assert.equal((await call('join', {...visitor,communityConsent:false})).status,400);
+    assert.equal((await call('join', {...visitor,username:'admin-42'})).status,400);
+    const signup = await call('join', visitor);
+    assert.equal(signup.status,201);
+    assert.equal(signup.data.user.role,'member');
+    assert.equal(signup.data.user.username,visitor.username);
+    assert.equal(signup.data.user.email,null);
+    assert.match(signup.data.recoveryCode,/^[A-Za-z0-9_-]{32}$/);
+    const signupSession = signup.cookie.split(';')[0];
+    assert.equal((await call('me',undefined,signupSession)).data.recoveryCode,undefined);
+    assert.equal((await call('join', {...visitor,username:visitor.username.toUpperCase()})).status,409);
+    assert.equal((await call('admin/users',undefined,signupSession)).status,403);
+    assert.equal((await call('submissions',{kind:'history',title:'New draft'},signupSession)).status,403);
+    const visit = await call('submissions',{kind:'experience',title:'Public visitor draft',body:'A private travel draft.',consent:true},signupSession);
+    assert.equal(visit.status,201);
+    assert.equal((await call('experiences/' + visit.data.id)).status,404);
+    assert.equal((await call('review/' + visit.data.id,{status:'Published'},signupSession)).status,403);
+
+    const recovery = {username:visitor.username,code:signup.data.recoveryCode,newPassword:'public-visitor-password-456'};
+    const redeemed = await call('recover',recovery);
+    assert.equal(redeemed.status,200);
+    assert.notEqual(redeemed.data.recoveryCode,recovery.code);
+    assert.equal((await call('recover',recovery)).status,401);
+    assert.equal((await call('me',undefined,signupSession)).data.user,null);
+    assert.equal((await call('login', {username:visitor.username,password:visitor.password})).status,401);
+    assert.equal((await call('login', {username:visitor.username,password:recovery.newPassword})).status,200);
+
   } finally {
     const stopped = new Promise(ok => child.once('exit', ok));
     child.kill();

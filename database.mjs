@@ -14,7 +14,15 @@ const articleColumns = [
   ['editorial_key', 'TEXT']
 ];
 
-const userColumns = [['authenticator_step', 'BIGINT NOT NULL DEFAULT -1']];
+const userColumns = [
+  ['authenticator_step', 'BIGINT NOT NULL DEFAULT -1'],
+  ['community_at', 'TEXT'],
+  ['member_recovery', 'TEXT'],
+  ['passkey_id', 'TEXT'],
+  ['passkey_key', 'TEXT'],
+  ['passkey_counter', 'BIGINT NOT NULL DEFAULT 0'],
+  ['passkey_recovery', 'TEXT']
+];
 const sessionColumns = [['issued_role', 'TEXT'], ['password_tag', 'TEXT'], ['mfa', 'INTEGER NOT NULL DEFAULT 0']];
 const managedColumns = {articles: articleColumns, users: userColumns, sessions: sessionColumns};
 const auxiliarySchema = `
@@ -26,6 +34,19 @@ CREATE TABLE IF NOT EXISTS contributor_invites (
   email TEXT NOT NULL,
   expires BIGINT NOT NULL,
   created_by INTEGER NOT NULL REFERENCES users(id)
+);
+CREATE TABLE IF NOT EXISTS account_quotas (
+  rate_key TEXT PRIMARY KEY,
+  expires BIGINT NOT NULL,
+  hits INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS auth_challenges (
+  user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
+  purpose TEXT NOT NULL,
+  challenge TEXT NOT NULL,
+  expires BIGINT NOT NULL,
+  session_hash TEXT NOT NULL,
+  PRIMARY KEY(user_id,purpose)
 );`;
 
 export async function openDatabase(){
@@ -60,6 +81,8 @@ db.exec(auxiliarySchema);
  await pool.query(`BEGIN;
  ${auxiliarySchema}
  ALTER TABLE contributor_invites ENABLE ROW LEVEL SECURITY;
+ ALTER TABLE account_quotas ENABLE ROW LEVEL SECURITY;
+ ALTER TABLE auth_challenges ENABLE ROW LEVEL SECURITY;
  ALTER TABLE articles ENABLE ROW LEVEL SECURITY;
  ALTER TABLE users ENABLE ROW LEVEL SECURITY;
  ALTER TABLE sessions ENABLE ROW LEVEL SECURITY;

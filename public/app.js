@@ -1,6 +1,8 @@
 const data=[{title:'বাগদাদ: জ্ঞানের নগরী',cat:'সভ্যতা',date:'৭৬২',year:762,color:'#b96b49',text:'৭৬২ খ্রিষ্টাব্দে আব্বাসীয় খলিফা আল-মনসুর বাগদাদ প্রতিষ্ঠা করেন। পরবর্তী সময়ে শহরটি শিক্ষা, বাণিজ্য ও সংস্কৃতির গুরুত্বপূর্ণ কেন্দ্রে পরিণত হয়।',ref:'Encyclopaedia Britannica — Baghdad',url:'https://www.britannica.com/place/Baghdad'},{title:'আল-আন্দালুসের ইতিহাস',cat:'সভ্যতা',date:'৭১১–১৪৯২',year:711,color:'#a28362',text:'অষ্টম শতাব্দীর শুরুতে আইবেরীয় উপদ্বীপের বিভিন্ন অঞ্চলে মুসলিম শাসন প্রতিষ্ঠিত হয়। আল-আন্দালুসের ইতিহাসে বহু রাজনৈতিক পরিবর্তন ঘটে। ১৪৯২ সালে গ্রানাডায় মুসলিম শাসনের অবসান হয়।',ref:'Encyclopaedia Britannica — Al-Andalus',url:'https://www.britannica.com/place/Al-Andalus'},{title:'উসমানীয় সাম্রাজ্য',cat:'সাম্রাজ্য',date:'প্রায় ১২৯৯–১৯২২',year:1299,color:'#657b7b',text:'আনাতোলিয়ায় উসমানীয় রাষ্ট্রের সূচনা হয়। পরবর্তী শতাব্দীগুলোতে এটি একটি বৃহৎ সাম্রাজ্যে পরিণত হয়। ১৯২২ সালে উসমানীয় সুলতানাত বিলুপ্ত হয়।',ref:'Encyclopaedia Britannica — Ottoman Empire',url:'https://www.britannica.com/place/Ottoman-Empire'},{title:'বাগেরহাটের ঐতিহাসিক মসজিদ নগরী',cat:'বাংলার ইতিহাস',date:'১৫শ শতাব্দী',year:1450,color:'#98735b',text:'বাংলাদেশের বাগেরহাটে পঞ্চদশ শতাব্দীর ঐতিহাসিক মসজিদ নগরী অবস্থিত। এর স্থাপত্য বাংলার মুসলিম ঐতিহ্যের গুরুত্বপূর্ণ নিদর্শন। ইউনেস্কো এই স্থানকে বিশ্ব ঐতিহ্য হিসেবে স্বীকৃতি দিয়েছে।',ref:'UNESCO — Historic Mosque City of Bagerhat',url:'https://whc.unesco.org/en/list/321/'}];
 let writtenOnly=false;
 let registrationOpen = false;
+let publicSignup = false;
+let requireAdminFactor = false;
 const editorialRoles = ['moderator', 'reviewer', 'publisher', 'admin'];const seedCount=data.length;let currentUser=null;
 const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));const load=(k,d)=>{try{return JSON.parse(localStorage.getItem(k))??d}catch{return d}};const store=(k,v)=>{try{localStorage.setItem(k,JSON.stringify(v))}catch{}};let saved=load('mv-saved',[]),subs=[],page='home',selected=0;const app=document.querySelector('#app');const hasAudio = article => !writtenOnly && (!article.id || Boolean(article.audio));
 function play(index) {
@@ -42,7 +44,7 @@ function render(p, options = {}) {
     app.innerHTML = `<div class="page-intro"><h1>${title}</h1></div><div class="grid story-grid">
       ${entries.map(article => storyCard(article, {canPlay: p === 'listen'})).join('') || '<p>এখানে এখনো কোনো লেখা নেই।</p>'}
     </div>`;
-  } else if(p==='contribute'){app.innerHTML='<h1>Contribution center</h1><p>Choose a task and submit your work for review.</p>'+taskList.map((t,i)=>`<div class="card pad" style="margin:12px 0"><div class="row spread"><b>${esc(t.title)}</b><button data-action="claim" data-id="${t.id}" ${t.claimed&&!t.mine?'disabled':''}>${t.mine?'Release task':t.claimed?'Claimed':'Take task'}</button></div></div>`).join('')+'<button class="primary" data-action="go" data-page="studio">Open writer studio</button>'}else if(p==='account'){renderAccount(options.afterSignIn, options.invite)}else if(p==='studio'){renderStudio(options.narrationParentId)}else if(p==='experience-studio'){renderExperienceForm(options.draft, options.historyId)}else if(p==='editor'){
+  } else if(p==='contribute'){app.innerHTML='<h1>Contribution center</h1><p>Choose a task and submit your work for review.</p>'+taskList.map((t,i)=>`<div class="card pad" style="margin:12px 0"><div class="row spread"><b>${esc(t.title)}</b><button data-action="claim" data-id="${t.id}" ${t.claimed&&!t.mine?'disabled':''}>${t.mine?'Release task':t.claimed?'Claimed':'Take task'}</button></div></div>`).join('')+'<button class="primary" data-action="go" data-page="studio">Open writer studio</button>'}else if(p==='account'){renderAccount(options.afterSignIn, options.invite)}else if(p==='studio'){renderStudio(options.narrationParentId)}else if(p==='experience-studio'){renderExperienceForm(options.draft, options.historyId)}else if(p==='join'){renderJoin(options.afterSignIn)}else if(p==='community'){renderCommunity()}else if(p==='editor'){
   const title = editorialRoles.includes(currentUser?.role) ? 'Editorial review' : 'My submissions';
   app.innerHTML = `<h1>${title}</h1>`
     + (subs.map(editorialSubmission).join('') || '<p>No submissions yet. Create one in Studio.</p>');
@@ -111,20 +113,21 @@ function renderStudio(narrationParentId) {
 function updateSession(user) {
   currentUser = user;
   const role = user?.role;
-  document.querySelector('#accountBtn').textContent = user ? 'Account' : 'Sign in';
-  document.querySelector('#studioNav').hidden = !user;
-  document.querySelector('#editorialNav').hidden = !editorialRoles.includes(role);
+  document.querySelector('#accountBtn').textContent = user ? 'অ্যাকাউন্ট' : 'সাইন ইন';
+  document.querySelector('#studioNav').hidden = !user || (role === 'member' && Boolean(user.username));
+  document.querySelector('#editorialNav').hidden = !editorialRoles.includes(role) || (role === 'admin' && requireAdminFactor && !user.adminSecure);
   document.querySelector('#adminNav').hidden = role !== 'admin';
 }
 
 function renderAccount(afterSignIn, invite) {
   if (currentUser && !invite) {
     const submissionsLabel = editorialRoles.includes(currentUser.role) ? 'Editorial review' : 'My submissions';
-    app.innerHTML = `<h1>My account</h1><p>${esc(currentUser.email)} · ${esc(currentUser.role)}</p>
+    app.innerHTML = `<h1>আমার অ্যাকাউন্ট</h1><p>${esc(currentUser.username ?? currentUser.email)} · ${esc(currentUser.role)}</p>
       <div class="row">
-        <button data-action="go" data-page="editor">${submissionsLabel}</button>
+        ${currentUser.role !== 'admin' || currentUser.adminSecure || !requireAdminFactor ? `<button data-action="go" data-page="editor">${submissionsLabel}</button>` : ''}
         <button data-action="signOut">Sign out</button>
       </div>
+      ${currentUser.role === 'admin' ? adminSecurityMarkup(currentUser) : ''}
       <details class="card pad account-security"><summary>পাসওয়ার্ড বদলান</summary>
         <form class="form" data-form="password">
           <label for="current-password">বর্তমান পাসওয়ার্ড</label>
@@ -138,18 +141,22 @@ function renderAccount(afterSignIn, invite) {
     return;
   }
   app.innerHTML = `<h1>${invite ? 'আমন্ত্রণ গ্রহণ করুন' : 'Sign in to Muslimverse'}</h1>
-    ${afterSignIn && !invite && !registrationOpen ? '<p>ভ্রমণ ডায়েরি পাঠাতে সাইন ইন করুন। নতুন অ্যাকাউন্টের জন্য সম্পাদকের আমন্ত্রণ লাগবে।</p>' : ''}
+    ${afterSignIn && !invite ? '<p>ভ্রমণ ডায়েরি পাঠাতে সাইন ইন করুন বা অ্যাকাউন্ট খুলুন।</p>' : ''}
     ${invite ? '<p>আমন্ত্রণে যে ইমেইল ব্যবহার করা হয়েছে, সেটি দিয়ে অ্যাকাউন্ট খুলুন।</p>' : ''}
     <form id="accountForm" class="card pad form">
-    <label for="email">Email</label>
-    <input id="email" type="email" autocomplete="username" required maxlength="254">
+    <label for="email">${invite || !publicSignup ? 'Email' : 'ইউজারনেম বা ইমেইল'}</label>
+    <input id="email" type="${invite || !publicSignup ? 'email' : 'text'}" autocomplete="username" required maxlength="254" autocapitalize="none" spellcheck="false">
     <label for="password">Password (12+ characters)</label>
     <input id="password" type="password" autocomplete="${invite ? 'new-password' : 'current-password'}" required minlength="12" maxlength="128">
     ${invite ? '' : `<div id="otp-row" hidden><label for="otp">Authenticator code</label>
       <input id="otp" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6"></div>`}
+    ${invite ? '' : `<div id="passkey-backup-row" hidden><label for="admin-backup">Admin backup code</label>
+      <input id="admin-backup" autocomplete="off" maxlength="32"></div>`}
     <div class="row account-actions">
       <button id="signIn" type="submit">${invite ? 'অ্যাকাউন্ট খুলুন' : 'Sign in'}</button>
-      ${registrationOpen && !invite ? '<button type="button" id="register">Register</button>' : ''}
+      ${registrationOpen && !invite && !publicSignup ? '<button type="button" id="register">Register</button>' : ''}
+      ${publicSignup && !invite ? '<button type="button" id="public-register">নতুন অ্যাকাউন্ট খুলুন</button>' : ''}
+      ${publicSignup && !invite ? '<button type="button" class="text-link" data-action="memberRecovery">অ্যাকাউন্ট উদ্ধার</button>' : ''}
     </div><div id="msg" role="status"></div>
   </form>`;
   const form = document.querySelector('#accountForm');
@@ -157,9 +164,128 @@ function renderAccount(afterSignIn, invite) {
     event.preventDefault();
     signIn(invite ? 'register' : 'login', afterSignIn, invite);
   });
+  document.querySelector('#public-register')?.addEventListener('click', () => go('join', {afterSignIn}));
   document.querySelector('#register')?.addEventListener('click', () => {
     if (form.reportValidity()) signIn('register', afterSignIn);
   });
+}
+
+function renderCommunity() {
+  app.innerHTML = `<article class="article rich-text">
+    <h1>অবদানের নীতি ও গোপনীয়তা</h1>
+    <h2>কী শেয়ার করতে পারবেন</h2>
+    <p>নিজের ভ্রমণের অভিজ্ঞতা লিখুন। যে ছবি প্রকাশের অনুমতি আছে শুধু সেটি দিন। অন্যের ফোন নম্বর, ঠিকানা, ব্যক্তিগত নথি বা অনুমতি ছাড়া শনাক্ত করা যায় এমন মানুষের ছবি যোগ করবেন না।</p>
+    <p>পোস্ট ও ছবি প্রকাশের আগে সম্পাদকীয় দল পর্যালোচনা করে। তারা সংশোধন চাইতে বা লেখা ফিরিয়ে দিতে পারে। আপত্তিকর, স্প্যাম বা অনুমতি ছাড়া প্রকাশিত উপাদান সরিয়ে নেওয়া হতে পারে।</p>
+    <h2>অ্যাকাউন্ট ও ছবি</h2>
+    <p>পাবলিক অ্যাকাউন্টে সাইন ইন করতে ইউজারনেম ও পাসওয়ার্ড লাগে। ইউজারনেমটি আপনার প্রকাশের নাম হিসেবে স্বয়ংক্রিয়ভাবে দেখানো হয় না। পাসওয়ার্ড ভুলে গেলে অ্যাকাউন্ট খোলার সময় পাওয়া রিকভারি কোড ব্যবহার করুন।</p>
+    <p>আপলোড হওয়া ছবিগুলো ছোট করে সংরক্ষণ করা হয় এবং ছবির সঙ্গে থাকা ক্যামেরার মেটাডেটা সরানো হয়। অনুমোদনের আগে পোস্ট ও ছবিগুলো লেখক ও সম্পাদকীয় দল দেখতে পারে।</p>
+    <h2>নিজের লেখা সরিয়ে নেওয়া</h2>
+    <p>অ্যাকাউন্ট থেকে নিজের জমা দেওয়া লেখা খুলে ‘সরিয়ে নিন’ বেছে নিন। এর সঙ্গে পাবলিক ছবিও উঠে যাবে। কেউ আগে লেখা বা ছবি কপি করে থাকলে সেই কপি তার কাছে থাকতে পারে।</p>
+  </article>`;
+}
+
+function renderJoin(afterSignIn) {
+  if (!publicSignup) return renderAccount(afterSignIn);
+  app.innerHTML = `<div class="page-intro"><h1>নতুন অ্যাকাউন্ট খুলুন</h1>
+    <p>নিজের ভ্রমণের গল্প লিখুন ও ছবি পাঠান। ইউজারনেম শুধু সাইন ইনের জন্য।</p></div>
+    <form id="join-form" class="card pad form">
+      <label for="join-username">ইউজারনেম</label>
+      <input id="join-username" name="username" minlength="3" maxlength="24" pattern="[A-Za-z][A-Za-z0-9_\\-]{2,23}" autocomplete="username" required>
+      <p class="muted">৩ থেকে ২৪ অক্ষর। ইংরেজি অক্ষর দিয়ে শুরু করুন। সংখ্যা, ড্যাশ ও আন্ডারস্কোর ব্যবহার করা যাবে।</p>
+      <label for="join-password">পাসওয়ার্ড (অন্তত ১২ অক্ষর)</label>
+      <input id="join-password" name="password" type="password" minlength="12" maxlength="128" autocomplete="new-password" required>
+      <label class="check-row"><input name="communityConsent" type="checkbox" required>
+        <span><a href="/community" target="_blank" rel="noopener">অবদানের নীতি ও গোপনীয়তা</a> পড়েছি এবং সম্মত।</span></label>
+      <button class="primary" type="submit">অ্যাকাউন্ট খুলুন</button>
+      <p role="status"></p>
+    </form>`;
+  document.querySelector('#join-form').addEventListener('submit', async event => {
+    event.preventDefault();
+    const form = event.target;
+    const input = new FormData(form);
+    const button = form.querySelector('button');
+    button.disabled = true;
+    try {
+      const result = await api('join', {username:input.get('username'), password:input.get('password'),
+        communityConsent:input.has('communityConsent')});
+      updateSession(result.user);
+      showRoute('/');
+      renderRecoveryCode(result.recoveryCode, afterSignIn || {page:'experience-studio'});
+    } catch (error) {
+      form.querySelector('[role=status]').textContent = error.message;
+      button.disabled = false;
+    }
+  });
+}
+
+function renderRecoveryCode(code, next) {
+  app.innerHTML = `<section class="card pad form">
+    <h1>রিকভারি কোড রাখুন</h1>
+    <p>নিরাপদ জায়গায় কোডটি কপি করে রাখুন। এই কোড একবার ব্যবহার করা যায়।</p>
+    <label for="recovery-issued">রিকভারি কোড</label>
+    <input id="recovery-issued" autocomplete="off" readonly value="${esc(code)}">
+    <div class="row"><button data-action="copyRecovery">কোড কপি করুন</button>
+      <button type="button" class="primary" id="recovery-next">ঠিক আছে, এগিয়ে যাই</button></div>
+    <p role="status" id="recovery-feedback"></p>
+  </section>`;
+  document.querySelector('#recovery-next').addEventListener('click', () => go(next.page, next.options));
+}
+
+function renderMemberRecovery() {
+  app.innerHTML = `<h1>অ্যাকাউন্ট উদ্ধার</h1>
+    <p>অ্যাকাউন্ট খোলার সময় পাওয়া রিকভারি কোড দিন।</p>
+    <form class="card pad form" data-form="memberRecovery">
+      <label for="recover-username">ইউজারনেম</label>
+      <input id="recover-username" name="username" autocomplete="username" maxlength="24" required>
+      <label for="recover-code">রিকভারি কোড</label>
+      <input id="recover-code" name="code" autocomplete="off" maxlength="32" required>
+      <label for="recover-password">নতুন পাসওয়ার্ড</label>
+      <input id="recover-password" name="newPassword" type="password" minlength="12" maxlength="128" autocomplete="new-password" required>
+      <button class="primary" type="submit">পাসওয়ার্ড বদলান</button><p role="status"></p>
+    </form>`;
+}
+
+async function recoverMemberAccount(form) {
+  const button = form.querySelector('button');
+  button.disabled = true;
+  try {
+    const result = await api('recover', Object.fromEntries(new FormData(form)));
+    updateSession(null);
+    renderRecoveryCode(result.recoveryCode, {page:'account'});
+  } catch (error) {
+    form.querySelector('[role=status]').textContent = error.message;
+    button.disabled = false;
+  }
+}
+
+function adminSecurityMarkup(user) {
+  return `<section class="card pad account-security">
+    <h2>Admin নিরাপত্তা</h2>
+    <p>${user.adminSecure ? 'দুই ধাপের যাচাই সক্রিয়।' : 'Admin কাজ শুরু করতে নিজের ডিভাইসে passkey সেট করুন।'}</p>
+    ${user.adminUsesOTP ? '' : `<details ${user.adminSecure ? '' : 'open'}><summary>${user.adminMfaEnrolled ? 'Passkey বদলান' : 'Passkey সেট করুন'}</summary>
+      <form class="form" data-form="adminPasskey">
+        <label for="passkey-password">বর্তমান admin পাসওয়ার্ড</label>
+        <input id="passkey-password" name="password" type="password" minlength="12" maxlength="128" autocomplete="current-password" required>
+        <button type="submit">ডিভাইসে passkey তৈরি করুন</button><p role="status"></p>
+      </form>
+    </details>`}
+  </section>`;
+}
+
+async function enrollAdminPasskey(form) {
+  const button = form.querySelector('button');
+  button.disabled = true;
+  try {
+    if (!window.SimpleWebAuthnBrowser?.browserSupportsWebAuthn()) throw new Error('এই ব্রাউজারে passkey ব্যবহার করা যাচ্ছে না।');
+    const optionsJSON = await api('passkeys/options', {password:new FormData(form).get('password')});
+    const response = await window.SimpleWebAuthnBrowser.startRegistration({optionsJSON});
+    const enrolled = await api('passkeys/register', {response});
+    updateSession(enrolled.user);
+    renderRecoveryCode(enrolled.recoveryCode, {page:'admin'});
+  } catch (error) {
+    form.querySelector('[role=status]').textContent = error.message;
+    button.disabled = false;
+  }
 }
 
 function experienceCard(experience) {
@@ -371,6 +497,8 @@ function openCurrentRoute() {
     const id = Number(match[2]);
     return match[1] === 'histories' ? go('article', {articleId: id}) : go('experience', {experienceId: id});
   }
+  if (/^\/join\/?$/.test(location.pathname)) return go('join');
+  if (/^\/community\/?$/.test(location.pathname)) return go('community');
   if (/^\/histories\/?$/.test(location.pathname)) return go('explore');
   if (/^\/experiences\/?$/.test(location.pathname)) return go('experiences');
   return go('home');
@@ -418,6 +546,13 @@ async function go(page, options = {}) {
       render('account', {afterSignIn});
       return;
     }
+    if (['admin','editor','studio'].includes(page) && currentUser?.role === 'admin' && requireAdminFactor && !currentUser.adminSecure) {
+      render('account');
+      return;
+    }
+    if (page === 'studio' && currentUser?.role === 'member' && currentUser.username) {
+      return go('experience-studio');
+    }
     if (page === 'admin' && currentUser.role !== 'admin') {
       render('account');
       return;
@@ -446,6 +581,8 @@ async function go(page, options = {}) {
     } else if (page === 'explore') {
       const country = new URLSearchParams(location.search).get('country');
       showRoute('/histories' + (country ? '?country=' + encodeURIComponent(country) : ''), 'ইতিহাসের সংগ্রহ — MuslimVerse');
+    } else if (page === 'join' || page === 'community') {
+      showRoute('/' + page, 'MuslimVerse');
     } else if (!['account', 'experience-studio'].includes(page)) {
       showRoute('/');
     }
@@ -459,14 +596,24 @@ async function go(page, options = {}) {
 async function signIn(kind, afterSignIn, invite) {
   const button = document.querySelector('#signIn');
   const otpInput = document.querySelector('#otp');
+  const backupInput = document.querySelector('#admin-backup');
   button.disabled = true;
   try {
-    const result = await api(kind, {
-      email: document.querySelector('#email').value,
+    const accountName = document.querySelector('#email').value.trim();
+    const input = {
+      ...(kind === 'login' && publicSignup && !accountName.includes('@') ? {username:accountName} : {email:accountName}),
       password: document.querySelector('#password').value,
       otp: otpInput?.value,
+      adminRecovery: backupInput?.value.trim(),
       invite
-    });
+    };
+    let result = await api(kind, input);
+    if (result.passkeyOptions) {
+      document.querySelector('#passkey-backup-row').hidden = false;
+      if (!window.SimpleWebAuthnBrowser?.browserSupportsWebAuthn()) throw new Error('Passkey বা admin backup code ব্যবহার করুন।');
+      const passkey = await window.SimpleWebAuthnBrowser.startAuthentication({optionsJSON:result.passkeyOptions});
+      result = await api('login', {...input, passkey});
+    }
     updateSession(result.user);
     if (afterSignIn) await go(afterSignIn.page, afterSignIn.options);
     else if (result.user.role === 'admin') await go('admin');
@@ -520,7 +667,7 @@ async function showUsers() {
   try {
     const users = await api('admin/users');
     document.querySelector('#adminDetail').innerHTML = users.map(u => `<div class="card pad">
-      <b>${esc(u.email)}</b> · ${esc(u.role)}
+      <b>${esc(u.username ?? u.email)}</b> · ${esc(u.role)}
       ${u.role === 'admin' ? '' : `<form class="form" data-form="role" data-id="${u.id}">
         <label for="role${u.id}">Role</label><select name="role" id="role${u.id}">
         ${['member','writer','moderator','reviewer','publisher'].map(role =>
@@ -582,6 +729,8 @@ renderPhotoCredits();
 Promise.all([api('me'), api('config')]).then(([session, config]) => {
   writtenOnly = config.writtenOnly;
   registrationOpen = config.registrationOpen;
+  publicSignup = config.publicSignup;
+  requireAdminFactor = config.requireAdminFactor;
   document.querySelector('#listenNav').hidden = writtenOnly;
   updateSession(session.user);
   return openCurrentRoute();
@@ -600,6 +749,18 @@ const actions = {
   save: button => save(Number(button.dataset.id)),
   review: button => review(Number(button.dataset.id), button.dataset.status),
   withdraw: button => withdrawExperience(Number(button.dataset.id)),
+  memberRecovery: renderMemberRecovery,
+  copyRecovery: async () => {
+    const input = document.querySelector('#recovery-issued');
+    const feedback = document.querySelector('#recovery-feedback');
+    try {
+      await navigator.clipboard.writeText(input.value);
+      feedback.textContent = 'কোড কপি হয়েছে।';
+    } catch {
+      input.select();
+      feedback.textContent = 'কোডটি নির্বাচন করা হয়েছে। কপি করে রাখুন।';
+    }
+  },
   theme: () => document.body.classList.toggle('dark'),
   dome: selectDome,
   jump: button => {
@@ -633,7 +794,9 @@ const forms = {
   experience: event => submitExperience(event, Number(event.target.dataset.id) || null),
   password: event => updatePassword(event.target),
   invite: event => createInvite(event.target),
-  role: event => changeRole(event.target)
+  role: event => changeRole(event.target),
+  memberRecovery: event => recoverMemberAccount(event.target),
+  adminPasskey: event => enrollAdminPasskey(event.target)
 };
 document.addEventListener('submit', event => {
   const type = event.target.dataset.form;
