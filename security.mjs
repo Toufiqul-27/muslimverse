@@ -65,15 +65,18 @@ export async function identify(db, req) {
   if (!token) return null;
   const now = Date.now();
   const row = await db.prepare(
-    'SELECT u.id,u.email,u.role,u.hash,s.expires,s.issued_role,s.password_tag,s.mfa FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token=? AND s.expires>?'
+    'SELECT u.id,u.email,u.role,u.hash,u.passkey_id,s.expires,s.issued_role,s.password_tag,s.mfa FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token=? AND s.expires>?'
   ).get(digest(token), now);
   if (!row) return null;
   if (row.issued_role !== row.role || row.password_tag !== digest(row.hash)) return null;
-  if (row.role === 'admin' && (Number(row.expires) - now > adminSeconds * 1000 || (mfaEnabled && !row.mfa))) return null;
-  return {id: row.id, email: row.email, role: row.role};
+  const adminMfaEnrolled = row.role === 'admin' && (mfaEnabled || Boolean(row.passkey_id));
+  if (row.role === 'admin' && (Number(row.expires) - now > adminSeconds * 1000 || (adminMfaEnrolled && !row.mfa))) return null;
+  const account = {id:row.id, email:row.email, role:row.role};
+  if (row.role === 'admin') Object.assign(account, {adminMfaEnrolled, adminSecure:Boolean(row.mfa)});
+  return account;
 }
 
-export async function issueSession(db, account, priorToken) {
+export async function issueSession(db, account, priorToken, mfaVerified = false) {
   const token = randomBytes(32).toString('hex');
   const now = Date.now();
   const seconds = account.role === 'admin' ? adminSeconds
@@ -81,7 +84,7 @@ export async function issueSession(db, account, priorToken) {
   await db.prepare('DELETE FROM sessions WHERE expires<?').run(now);
   if (priorToken) await db.prepare('DELETE FROM sessions WHERE token=? AND user_id=?').run(digest(priorToken), account.id);
   await db.prepare('INSERT INTO sessions(token,user_id,expires,issued_role,password_tag,mfa) VALUES(?,?,?,?,?,?)')
-    .run(digest(token), account.id, now + seconds * 1000, account.role, digest(account.hash), account.role === 'admin' && mfaEnabled ? 1 : 0);
+    .run(digest(token), account.id, now + seconds * 1000, account.role, digest(account.hash), account.role === 'admin' && mfaVerified ? 1 : 0);
   return cookie(token, seconds);
 }
 
@@ -114,7 +117,7 @@ export function securityHeaders(res) {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'no-referrer');
   res.setHeader('X-Frame-Options', 'DENY');
-  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), publickey-credentials-get=(self), publickey-credentials-create=(self)');
   res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob:; media-src 'self' blob:; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; object-src 'none'");
   if (secure) res.setHeader('Strict-Transport-Security', 'max-age=31536000');
 }

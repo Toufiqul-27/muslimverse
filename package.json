@@ -12,6 +12,8 @@
     "check": "node --check server.mjs && node --check database.mjs"
   },
   "dependencies": {
+    "@simplewebauthn/browser": "14.2.0",
+    "@simplewebauthn/server": "14.2.1",
     "otplib": "13.6.0",
     "pg": "8.16.3",
     "sharp": "0.35.6"

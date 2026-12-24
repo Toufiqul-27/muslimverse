@@ -8,15 +8,16 @@ Contributors submit articles or audio with a transcript and references. Reviewer
 
 ## Quick start
 
-Requires Node.js 22.13+ (built-in SQLite; experimental warning expected). No dependency installation is necessary.
+Requires Node.js 22.13+ (built-in SQLite; experimental warning expected). Run `npm ci` before starting the server.
 
 ```powershell
 $env:ADMIN_EMAIL = 'admin@example.com'
 $env:ADMIN_PASSWORD = 'replace-with-a-unique-long-password'
+$env:PUBLIC_SIGNUP = '1'
 npm start
 ```
 
-Open http://127.0.0.1:3000. Use a different email to register a contributor account. Use the admin account to review and publish contributions. Admin credentials are only used to bootstrap a new account; changing the environment does not change an existing password. Never commit secrets.
+Open http://127.0.0.1:3000. Open `/join` to create a username account for contributing travel diaries. Use the admin account to review and publish contributions. Admin credentials are only used to bootstrap a new account; changing the environment does not change an existing password. Never commit secrets.
 
 On Linux/macOS use `ADMIN_EMAIL=admin@example.com ADMIN_PASSWORD='your-unique-password' npm start`. `npm test` runs an integration test against a temporary SQLite database.
 
@@ -29,14 +30,16 @@ On Linux/macOS use `ADMIN_EMAIL=admin@example.com ADMIN_PASSWORD='your-unique-pa
 - Signed-in contributors can submit written personal experiences from **অভিজ্ঞতা** using a chosen display name or leaving it blank. Publication requires consent. Reviewers can request changes with feedback, and authors can revise and resubmit. Published experiences have shareable URLs under `/experiences`.
 - Donation sandbox (no money collected).
 
-## Not production ready
+## Hosted release
 
-The four samples are **not expert-verified**. No live payment, email verification, password reset, comprehensive spam/moderation, article versioning, per-claim citations, accessible media player enhancements, translation workflow, detailed finance ledger, cloud storage, or browser E2E tests. Production requires HTTPS, hardened authentication/rate limits, durable storage/backups, file scanning, editorial policy, legal/payment checks and a security audit. Set COOKIE_SECURE=1 behind HTTPS; HOST defaults to loopback. SQLite is a deliberate local MVP simplification of the planned NestJS/PostgreSQL stack. See `docs/` for the original planning targets, not claims of completed functionality.
+The hosted site serves public reading and username registration. Contributions go through the editorial queue. The account owner sets a passkey or authenticator before performing admin operations. Payments and audio submissions are outside the hosted release.
+
+SQLite is used for local development. The hosted service uses PostgreSQL. See [deployment](docs/DEPLOYMENT.md) for environment settings, contributor recovery and admin access.
 
 ## Contributing
 
 Open an issue describing the historical source or technical improvement. Submit original work and audio you have permission to share; include bibliographic evidence and disclose uncertainty. Do not upload personal data, copyrighted books, or unlicensed recordings. Code and content licenses are pending owner approval; no blanket license is granted yet.
 
-## Deployment preview
+## Environment settings
 
-See [manual deployment](docs/DEPLOYMENT.md). Install dependencies with `npm install`. The hosted preview uses PostgreSQL and disables audio and public registration by default via the Render blueprint. Email verification/reset and Vercel proxy configuration remain pending. Existing local SQLite data is not automatically transferred.
+Keep development settings in a local ignored `.env` file or your shell. Add production credentials in Render’s Environment settings. See the [deployment guide](docs/DEPLOYMENT.md).

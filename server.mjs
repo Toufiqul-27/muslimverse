@@ -5,11 +5,14 @@ import {clientAddress, cookie, digest, fail, hashPassword, identify, issueSessio
   mfaEnabled, requireAdminOTP, requireSameOrigin, securityHeaders, sessionToken, throttle, verifyPassword} from './security.mjs';
 import {describePhotos, prepareVisitPhotos} from './photos.mjs';
 import {curateHistories, seedWorldHistories} from './history-content.mjs';
+import {isMemberLogin, join, limitPublicSubmission, loginLabel, memberLogin, publicSignup, recoverMember} from './accounts.mjs';
+import {authenticationOptions, recoverAdminFactor, registerPasskey, registrationOptions, requireAdminFactor, verifyPasskey} from './passkeys.mjs';
 import {mkdirSync,readFileSync,writeFileSync,existsSync} from 'node:fs';
 import {resolve,extname} from 'node:path';
 const dir=resolve(process.env.DATA_DIR||'storage');
 const writtenOnly=process.env.WRITTEN_ONLY==='1'||process.env.NODE_ENV==='production';
-const registrationOpen = process.env.INVITE_ONLY !== '1';
+const registrationOpen = process.env.INVITE_ONLY !== '1' && process.env.NODE_ENV !== 'production';
+const browserPasskeys = new URL('./node_modules/@simplewebauthn/browser/dist/bundle/index.umd.min.js', import.meta.url);
 const db=await openDatabase();
 if (process.env.NODE_ENV === 'production' || process.env.EDITORIAL_STARTER === '1') await seedWorldHistories(db);
 const audit = (userId, action, target) => db.prepare('INSERT INTO audit(actor,action,target) VALUES(?,?,?)').run(userId, action, target);
@@ -41,10 +44,19 @@ const body = async (req, limit = 100_000) => {
 };
 const field=(v,n,max=20000)=>{if(typeof v!=='string'||!v.trim()||v.length>max)fail(400,'Invalid '+n);return v.trim()};
 const requireRole=(u,roles)=>{if(!u)fail(401,'Sign in required');if(!roles.includes(u.role))fail(403,'Permission denied')};
+const hasAdminPermission = user => user?.role === 'admin' && (!requireAdminFactor || user.adminSecure);
+function requireSecureAdmin(user) {
+  if (user?.role === 'admin' && !hasAdminPermission(user)) fail(403, 'Set up admin two-factor authentication in Account', 'admin_mfa_setup');
+}
+function publicUser(user) {
+  if (!user) return null;
+  return {id:user.id, role:user.role, ...loginLabel(user),
+    ...(user.role === 'admin' ? {adminSecure:Boolean(user.adminSecure),adminMfaEnrolled:Boolean(user.adminMfaEnrolled),adminUsesOTP:mfaEnabled} : {})};
+}
 const validId = id => Number.isInteger(id) && id > 0 && id <= 2_147_483_647;
 const emailOf = value => {
   const email = field(value, 'email', 254).toLowerCase();
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) fail(400, 'Enter a valid email');
+  if (isMemberLogin(email) || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) fail(400, 'Enter a valid email');
   return email;
 };
 const passwordOf = value => {
@@ -71,7 +83,7 @@ const publishedHistory = "kind='history' AND status='Published'";
 const publishedExperience = "kind='experience' AND status='Published' AND consent_at IS NOT NULL";
 const submissionCols = `${publicCols},author,status,kind,display_name,consent_at,review_note,reviewer,visit_history_id,place_name,photo_captions`;
 const publicExperienceCols = 'id,title,display_name,visit_history_id,place_name,photo_captions';
-const canViewPrivatePhoto = (user, post) => user && (user.id === post.author || ['moderator','reviewer','publisher','admin'].includes(user.role));
+const canViewPrivatePhoto = (user, post) => user && (user.id === post.author || (['moderator','reviewer','publisher'].includes(user.role) || hasAdminPermission(user)));
 
 function presentExperience(row) {
   const {photo_captions, ...experience} = row;
@@ -129,17 +141,28 @@ securityHeaders(res);
 if (method !== 'GET' && path.startsWith('/api/')) requireSameOrigin(req);
 const u = await identify(db, req);
 if(path==='/api/health'&&method==='GET'){await db.prepare('SELECT 1').get();return json(res,200,{ok:true})}
-if(path==='/api/config'&&method==='GET')return json(res,200,{writtenOnly,registrationOpen,travelPhotos:true});
-if(path==='/api/me'&&method==='GET')return json(res,200,{user:u||null});
+if(path==='/api/config'&&method==='GET')return json(res,200,{writtenOnly,registrationOpen,publicSignup,requireAdminFactor,travelPhotos:true});
+if(path==='/api/me'&&method==='GET')return json(res,200,{user:publicUser(u)});
+if (path === '/api/join' && method === 'POST') {
+  const input = await body(req, 2048);
+  if (input.communityConsent !== true) fail(400, 'Accept the community rules to continue');
+  const {account, recoveryCode} = await join(db, clientAddress(req), input.username, passwordOf(input.password));
+  const newCookie = await issueSession(db, account, sessionToken(req));
+  return json(res, 201, {user:publicUser(account),recoveryCode}, {'Set-Cookie':newCookie});
+}
+if (path === '/api/recover' && method === 'POST') {
+  const {username, code, newPassword} = await body(req, 2048);
+  const recoveryCode = await recoverMember(db, clientAddress(req), username, code, passwordOf(newPassword));
+  return json(res, 200, {recoveryCode}, {'Set-Cookie':cookie('', 0)});
+}
 if (['/api/login', '/api/register'].includes(path) && method === 'POST') {
   throttle('auth:ip:' + clientAddress(req), 25);
-  const input = await body(req, 2048);
-  const email = emailOf(input.email);
+  const input = await body(req, 24_000);
+  const email = path === '/api/login' && input.username != null ? memberLogin(input.username) : emailOf(input.email);
   const password = passwordOf(input.password);
   throttle('auth:email:' + email, 12, 600_000);
   if (path === '/api/register') {
     const invite = typeof input.invite === 'string' && /^[a-f0-9]{64}$/.test(input.invite) ? digest(input.invite) : null;
-    // An invite binds to a unique email. Concurrent claims cannot create a second account.
     if (!registrationOpen) {
       const active = invite && await db.prepare('SELECT email FROM contributor_invites WHERE token_hash=? AND expires>?')
         .get(invite, Date.now());
@@ -150,15 +173,45 @@ if (['/api/login', '/api/register'].includes(path) && method === 'POST') {
     if (!created.changes) fail(409, 'Unable to register. Try signing in.');
     if (invite) await db.prepare('DELETE FROM contributor_invites WHERE token_hash=? AND email=?').run(invite, email);
   }
-  const account = await db.prepare('SELECT id,email,role,hash FROM users WHERE email=?').get(email);
+  const account = await db.prepare('SELECT id,email,role,hash,passkey_id,passkey_key,passkey_counter FROM users WHERE email=?').get(email);
   if (!await verifyPassword(password, account?.hash) || !account) fail(401, 'Invalid credentials');
   if (account.role === 'admin') {
-    if (mfaEnabled && email !== adminEmail) fail(403, 'Administrator verification is unavailable for this account');
-    await requireAdminOTP(db, account, input.otp);
-    await audit(account.id, 'admin_sign_in', account.id);
+    if (mfaEnabled) {
+      if (email !== adminEmail) fail(403, 'Administrator verification is unavailable for this account');
+      await requireAdminOTP(db, account, input.otp);
+      account.adminSecure = true;
+    } else if (account.passkey_id) {
+      if (input.adminRecovery) {
+        await recoverAdminFactor(db, account, input.adminRecovery);
+        await audit(account.id, 'admin_recover_factor', account.id);
+      } else if (input.passkey) await verifyPasskey(db, req, account, input.passkey);
+      else return json(res, 200, {passkeyOptions:await authenticationOptions(db, req, account)});
+      account.adminSecure = true;
+    }
+    account.adminMfaEnrolled = mfaEnabled || Boolean(account.passkey_id);
+    await audit(account.id, account.adminSecure ? 'admin_sign_in' : 'admin_password_sign_in', account.id);
   }
-  const newCookie = await issueSession(db, account, sessionToken(req));
-  return json(res, 200, {user:{id: account.id, email, role: account.role}}, {'Set-Cookie': newCookie});
+  const newCookie = await issueSession(db, account, sessionToken(req), account.adminSecure);
+  return json(res, 200, {user:publicUser(account)}, {'Set-Cookie':newCookie});
+}
+if (path === '/api/passkeys/options' && method === 'POST') {
+  requireRole(u, ['admin']);
+  const input = await body(req, 2048);
+  await checkAdminPassword(u, input.password);
+  return json(res, 200, await registrationOptions(db, req, u, sessionToken(req)));
+}
+if (path === '/api/passkeys/register' && method === 'POST') {
+  requireRole(u, ['admin']);
+  throttle('passkey:register:' + u.id, 6, 600_000);
+  const {response} = await body(req, 24_000);
+  const {account,recoveryCode} = await registerPasskey(db, req, u, sessionToken(req), response);
+  const session = await issueSession(db, account, null, true);
+  await audit(account.id, 'admin_passkey_registered', account.id);
+  return json(res, 201, {user:publicUser({...account,adminSecure:true,adminMfaEnrolled:true}),recoveryCode}, {'Set-Cookie':session});
+}
+if (path.startsWith('/api/admin/')) {
+  requireRole(u, ['admin']);
+  requireSecureAdmin(u);
 }
 if (path === '/api/logout' && method === 'POST') {
   const token = sessionToken(req);
@@ -215,6 +268,7 @@ if(path==='/api/tasks'&&method==='GET')return json(res,200,(await db.prepare('SE
 if(/^\/api\/tasks\/\d+$/.test(path)&&method==='POST'){requireRole(u,['member','writer','moderator','reviewer','publisher','admin']);let id=Number(path.split('/').pop());let t=(await db.prepare('SELECT * FROM tasks WHERE id=?').get(id));if(!t)fail(404,'Task not found');if(t.assignee&&t.assignee!==u.id)fail(409,'Already claimed');(await db.prepare('UPDATE tasks SET assignee=? WHERE id=?').run(t.assignee?null:u.id,id));return json(res,200,{ok:true})}
 if (path === '/api/submissions' && method === 'GET') {
   requireRole(u, contributorRoles);
+  requireSecureAdmin(u);
   const list = ['member','writer'].includes(u.role)
     ? await db.prepare(`SELECT ${submissionCols} FROM articles WHERE author=? ORDER BY id DESC`).all(u.id)
     : await db.prepare(`SELECT ${submissionCols} FROM articles ORDER BY id DESC`).all();
@@ -224,6 +278,7 @@ if (path === '/api/submissions' && method === 'POST') {
   requireRole(u, contributorRoles);
   throttle('submit:' + u.id, 12, 600_000);
   const b = await body(req, writtenOnly ? 6_150_000 : 15_000_000);
+  await limitPublicSubmission(db, u);
   if (b.kind === 'experience') {
     const {title, text, displayName, consentAt, historyId, placeName, captions, images} = await experienceFields(b);
     const result = await db.prepare(
@@ -234,6 +289,7 @@ if (path === '/api/submissions' && method === 'POST') {
     await audit(u.id, 'submit', id);
     return json(res, 201, {id});
   }
+  if (u.role === 'member' && isMemberLogin(u.email)) fail(403, 'Public members can submit travel diaries. Ask an administrator about the writer role.');
   if (b.kind !== undefined && b.kind !== 'history') fail(400, 'Invalid contribution type');
   if (writtenOnly && (b.audio || b.trans || b.parent_id)) fail(400, 'Audio submissions are temporarily disabled');
   let title=field(b.title,'title',200),text=b.body?field(b.body,'article'):'',ref=field(b.ref,'reference',2000),trans=b.trans?field(b.trans,'transcript'):'',cat=field(b.cat||'Community','category',80),url=field(b.url,'source URL',2000);let parsed;try{parsed=new URL(url)}catch{fail(400,'Invalid reference URL')}if(!['http:','https:'].includes(parsed.protocol))fail(400,'Source URL must be HTTP(S)');let parent=null;if(b.parent_id!=null){if(!Number.isSafeInteger(b.parent_id)||!(await db.prepare("SELECT id FROM articles WHERE id=? AND status='Published' AND body<>'' AND parent_id IS NULL AND kind='history'").get(b.parent_id)))fail(400,'Select a published written history');parent=b.parent_id;if(text||!b.audio)fail(400,'Linked narration must be audio-only')}if(!text&&!b.audio)fail(400,'Article or audio required');if(b.audio&&!trans)fail(400,'Audio transcript required');if(!b.audio&&trans)fail(400,'Transcript requires audio');let file='';if(b.audio){let raw=field(b.audio,'audio',14_000_000);if(!/^[A-Za-z0-9+/]+={0,2}$/.test(raw))fail(400,'Invalid audio data');let audio=Buffer.from(raw,'base64');if(audio.length>10_000_000||audio.length<4||!(audio.subarray(0,3).toString()==='ID3'||(audio[0]===255&&(audio[1]&224)===224)))fail(400,'MP3 audio required (max 10 MB)');file=randomBytes(24).toString('hex')+'.mp3';writeFileSync(resolve(dir,file),audio)}let r=(await db.prepare('INSERT INTO articles(author,title,body,ref,url,trans,audio,cat,parent_id) VALUES(?,?,?,?,?,?,?,?,?)').run(u.id,title,text,ref,url,trans,file,cat,parent));await audit(u.id,'submit',Number(r.lastInsertRowid));return json(res,201,{id:Number(r.lastInsertRowid)})}
@@ -248,6 +304,7 @@ if (resubmissionRoute) {
   if (!experience) fail(404, 'Experience not found');
   if (experience.status !== 'Revision required') fail(409, 'Only experiences returned for revision can be resubmitted');
   throttle('submit:' + u.id, 12, 600_000);
+  await limitPublicSubmission(db, u);
   const {title, text, displayName, consentAt, historyId, placeName, captions, images} =
     await experienceFields(await body(req, 6_150_000), experience);
   const result = await db.prepare(
@@ -260,6 +317,7 @@ if (resubmissionRoute) {
 }
 if(/^\/api\/review\/\d+$/.test(path)&&method==='POST'){
   requireRole(u,['reviewer','publisher','admin']);
+  requireSecureAdmin(u);
   const id = Number(path.split('/').pop());
   if (!validId(id)) fail(404, 'Submission not found');
   const { status, note } = await body(req);
@@ -300,7 +358,7 @@ if (withdrawal) {
   const id = Number(withdrawal[1]);
   if (!validId(id)) fail(404, 'Experience not found');
   const experience = await db.prepare("SELECT author FROM articles WHERE id=? AND kind='experience'").get(id);
-  if (!experience || (u.id !== experience.author && u.role !== 'admin')) fail(404, 'Experience not found');
+  if (!experience || (u.id !== experience.author && !hasAdminPermission(u))) fail(404, 'Experience not found');
   const result = await db.prepare(
     "UPDATE articles SET status='Withdrawn',consent_at=NULL,photo_data='[]',photo_captions='[]' WHERE id=? AND kind='experience' AND status<>'Withdrawn'"
   ).run(id);
@@ -309,7 +367,8 @@ if (withdrawal) {
 }
 if (path === '/api/admin/users' && method === 'GET') {
   requireRole(u, ['admin']);
-  return json(res, 200, await db.prepare('SELECT id,email,role FROM users ORDER BY id DESC LIMIT 250').all());
+  const users = await db.prepare('SELECT id,email,role FROM users ORDER BY id DESC LIMIT 250').all();
+  return json(res, 200, users.map(publicUser));
 }
 const roleRoute = method === 'POST' && path.match(/^\/api\/admin\/users\/(\d+)$/);
 if (roleRoute) {
@@ -345,7 +404,11 @@ if(path==='/api/admin/audit'&&method==='GET'){requireRole(u,['admin']);return js
 if(/^\/media\/[a-f0-9]{48}\.mp3$/.test(path)&&method==='GET'){if(writtenOnly)fail(404,'Not found');let file=path.split('/').pop(),a=(await db.prepare('SELECT author,status FROM articles WHERE audio=?').get(file));if(!a||!(a.status==='Published'||u&&(u.id===a.author||['reviewer','publisher','admin'].includes(u.role))))fail(404,'Not found');res.writeHead(200,{'Content-Type':'audio/mpeg'});return res.end(readFileSync(resolve(dir,file)))}
 if (path.startsWith('/api/')) fail(404, 'Not found');
 if (method !== 'GET') fail(405, 'Method not allowed');
-const sitePage = path === '/' || /^\/(histories|experiences)\/?$/.test(path) || historyRoute || experienceRoute;
+if (path === '/webauthn.js') {
+  res.writeHead(200, {'Content-Type':'text/javascript; charset=utf-8','Cache-Control':'no-cache'});
+  return res.end(readFileSync(browserPasskeys));
+}
+const sitePage = path === '/' || /^\/(histories|experiences|join|community)\/?$/.test(path) || historyRoute || experienceRoute;
 const name = sitePage ? 'index.html' : path.slice(1);
 if (!/^(?:index\.html|site\.css|reader\.js|app\.js|audio[0-3]\.mp3|assets\/[a-z0-9-]+\.(?:webp|woff2))$/.test(name)) {
   fail(404, 'Not found');

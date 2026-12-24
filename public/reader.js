@@ -131,6 +131,7 @@ function renderHome(experiences) {
       <div class="hero-actions">
         <a class="button primary" href="/histories">ইতিহাস পড়ুন <span aria-hidden="true">→</span></a>
         <a class="text-link" href="/experiences">ভ্রমণ ডায়েরি</a>
+        ${publicSignup && !currentUser ? '<a class="text-link" href="/join">অ্যাকাউন্ট খুলুন</a>' : ''}
       </div>
     </div>
     <figure class="hero-photo">
