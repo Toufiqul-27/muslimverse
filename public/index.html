@@ -3,9 +3,9 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="বাংলার মুসলিম ঐতিহ্যের সূত্রসহ ইতিহাস ও মানুষের অভিজ্ঞতা।">
+  <meta name="description" content="বাংলা ও বিশ্বের মুসলিম ঐতিহ্যের সূত্রসহ ইতিহাস, ভ্রমণের গল্প আর ছবি।">
   <meta name="theme-color" content="#fdfbf6">
-  <title>MuslimVerse · বাংলার ইতিহাস ও ঐতিহ্য</title>
+  <title>MuslimVerse · বাংলা ও বিশ্বের মুসলিম ঐতিহ্য</title>
   <link rel="stylesheet" href="/site.css">
   <script defer src="/reader.js"></script>
   <script defer src="/app.js"></script>
@@ -21,29 +21,29 @@
         <a href="/" data-nav="home">প্রচ্ছদ</a>
         <a href="/histories" data-nav="explore">ইতিহাস</a>
         <a href="/experiences" data-nav="experiences">অভিজ্ঞতা</a>
-        <button id="listenNav" onclick="go('listen')" hidden>শুনুন</button>
-        <button onclick="go('timeline')">সময়রেখা</button>
+        <button id="listenNav" data-action="go" data-page="listen" hidden>শুনুন</button>
+        <button data-action="go" data-page="timeline">সময়রেখা</button>
       </div>
       <div class="account-nav">
-        <button id="studioNav" onclick="go('studio')" hidden>Studio</button>
-        <button id="editorialNav" onclick="go('editor')" hidden>Editorial</button>
-        <button id="adminNav" onclick="go('admin')" hidden>Admin</button>
-        <button class="icon-button" onclick="go('saved')" aria-label="সংরক্ষিত লেখা">♡</button>
-        <button id="accountBtn" onclick="go('account')">Sign in</button>
+        <button id="studioNav" data-action="go" data-page="studio" hidden>Studio</button>
+        <button id="editorialNav" data-action="go" data-page="editor" hidden>Editorial</button>
+        <button id="adminNav" data-action="go" data-page="admin" hidden>Admin</button>
+        <button class="icon-button" data-action="go" data-page="saved" aria-label="সংরক্ষিত লেখা">♡</button>
+        <button id="accountBtn" data-action="go" data-page="account">Sign in</button>
       </div>
     </nav>
   </header>
   <main class="wrap" id="app" tabindex="-1"></main>
   <aside class="player-bar" id="audioPlayer" hidden aria-label="অডিও প্লেয়ার"><div class="player-inner wrap">
     <b id="playing"></b><audio id="player" controls preload="none"></audio>
-    <button onclick="closeAudio()">বন্ধ করুন</button>
+    <button data-action="closeAudio">বন্ধ করুন</button>
   </div></aside>
   <footer class="site-footer">
     <div class="footer-inner wrap">
       <a class="brand" href="/"><span class="brand-text">MuslimVerse</span></a>
       <div class="row">
-        <button onclick="go('contribute')">অবদান রাখুন</button>
-        <button onclick="document.body.classList.toggle('dark')">পড়ার রং বদলান</button>
+        <button data-action="go" data-page="contribute">অবদান রাখুন</button>
+        <button data-action="theme">পড়ার রং বদলান</button>
       </div>
       <details class="credit"><summary>ছবির কৃতিত্ব</summary><ul id="photo-credits"></ul></details>
     </div>

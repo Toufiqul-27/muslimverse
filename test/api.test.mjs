@@ -4,6 +4,8 @@ import {spawn} from 'node:child_process';
 import {mkdtempSync,rmSync,readFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
+import sharp from 'sharp';
+import {generateSecret, generateSync} from 'otplib';
 test('registration, permissions, editorial workflows and audit',async(t)=>{
  const dir=mkdtempSync(join(tmpdir(),'mv-'));const p=spawn(process.execPath,['server.mjs'],{env:{...process.env,DATA_DIR:dir,PORT:'0',ADMIN_EMAIL:'admin@example.test',ADMIN_PASSWORD:'test-admin-password-123'},stdio:['ignore','pipe','pipe']});
  try{const port=await new Promise((ok,bad)=>{let timer=setTimeout(()=>bad(Error('startup timed out')),5000);p.stdout.on('data',d=>{let m=String(d).match(/listening on (\d+)/);if(m){clearTimeout(timer);ok(m[1])}});p.once('exit',()=>{clearTimeout(timer);bad(Error('server exited'))})});let root='http://127.0.0.1:'+port;
@@ -29,17 +31,19 @@ test('registration, permissions, editorial workflows and audit',async(t)=>{
  assert.equal(reviewerAccount.status, 200);
  assert.equal(publisherAccount.status, 200);
  assert.equal(narrator.status, 200);
- assert.equal((await call('admin/users/' + member.data.user.id, { role: 'writer' }, admin.cookie)).status, 200);
- assert.equal((await call('admin/users/' + reviewerAccount.data.user.id, { role: 'reviewer' }, admin.cookie)).status, 200);
- assert.equal((await call('admin/users/' + publisherAccount.data.user.id, { role: 'publisher' }, admin.cookie)).status, 200);
- const reviewer = reviewerAccount.cookie;
- const publisher = publisherAccount.cookie;
+ assert.equal((await call('admin/users/' + member.data.user.id, { role: 'writer', password: 'test-admin-password-123' }, admin.cookie)).status, 200);
+ assert.equal((await call('admin/users/' + reviewerAccount.data.user.id, { role: 'reviewer', password: 'test-admin-password-123' }, admin.cookie)).status, 200);
+ assert.equal((await call('admin/users/' + publisherAccount.data.user.id, { role: 'publisher', password: 'test-admin-password-123' }, admin.cookie)).status, 200);
+ assert.equal((await call('me', undefined, reviewerAccount.cookie)).data.user, null);
+ const writer = (await call('login', {email:'writer@example.test', password:'test-writer-password-123'})).cookie;
+ const reviewer = (await call('login', {email:'reviewer@example.test', password:'test-reviewer-password'})).cookie;
+ const publisher = (await call('login', {email:'publisher@example.test', password:'test-publisher-password'})).cookie;
 
- const written=await call('submissions',{...draft,trans:'',audio:''},member.cookie);assert.equal(written.status,201);
+ const written=await call('submissions',{...draft,trans:'',audio:''},writer);assert.equal(written.status,201);
  const historyPage = root + '/histories/' + written.data.id;
  assert.equal((await fetch(historyPage)).status, 404);
- assert.equal((await call('submissions',{...draft,body:'',audio:'',trans:''},member.cookie)).status,400);
- assert.equal((await call('submissions',{...draft,body:'',trans:''},member.cookie)).status,400);
+ assert.equal((await call('submissions',{...draft,body:'',audio:'',trans:''},writer)).status,400);
+ assert.equal((await call('submissions',{...draft,body:'',trans:''},writer)).status,400);
 
  const linkedDraft = { ...draft, title: 'Linked narration', body: '', parent_id: written.data.id };
  assert.equal((await call('submissions', linkedDraft, narrator.cookie)).status, 400);
@@ -84,9 +88,10 @@ test('registration, permissions, editorial workflows and audit',async(t)=>{
      display_name: 'একজন ভ্রমণকারী',
      consent: true
    };
-   const moderator = await call('register', {email: 'moderator@example.test', password: 'test-moderator-password'});
-   assert.equal(moderator.status, 200);
-   assert.equal((await call('admin/users/' + moderator.data.user.id, {role: 'moderator'}, admin.cookie)).status, 200);
+   const moderationAccount = await call('register', {email: 'moderator@example.test', password: 'test-moderator-password'});
+   assert.equal(moderationAccount.status, 200);
+   assert.equal((await call('admin/users/' + moderationAccount.data.user.id, {role: 'moderator', password: 'test-admin-password-123'}, admin.cookie)).status, 200);
+   const moderator = await call('login', {email: 'moderator@example.test', password: 'test-moderator-password'});
 
    assert.equal((await call('submissions', draft)).status, 401);
    assert.equal((await call('submissions', {...draft, consent: false}, narrator.cookie)).status, 400);
@@ -100,7 +105,7 @@ test('registration, permissions, editorial workflows and audit',async(t)=>{
    assert.deepEqual((await call('experiences')).data, []);
    assert.equal((await call(publicPath)).status, 404);
    assert.equal((await fetch(root + '/' + publicPath)).status, 404);
-   assert.equal((await call('submissions', undefined, member.cookie)).data.some(article => article.id === id), false);
+   assert.equal((await call('submissions', undefined, writer)).data.some(article => article.id === id), false);
    const moderationQueue = (await call('submissions', undefined, moderator.cookie)).data;
    assert.equal(moderationQueue.find(article => article.id === id).kind, 'experience');
    assert.equal((await call(reviewPath, {status: 'Approved'}, moderator.cookie)).status, 403);
@@ -112,7 +117,7 @@ test('registration, permissions, editorial workflows and audit',async(t)=>{
    const ownSubmissions = (await call('submissions', undefined, narrator.cookie)).data;
    assert.equal(ownSubmissions.find(article => article.id === id).review_note, note);
    const revision = {...draft, body: 'ছোটবেলায় পরিবারের সঙ্গে প্রথমবার বাগেরহাট গিয়েছিলাম।'};
-   assert.equal((await call(resubmitPath, revision, member.cookie)).status, 404);
+   assert.equal((await call(resubmitPath, revision, writer)).status, 404);
    assert.equal((await call(resubmitPath, {...revision, consent: false}, narrator.cookie)).status, 400);
    assert.equal((await call(resubmitPath, revision, narrator.cookie)).status, 200);
    assert.equal((await call(resubmitPath, revision, narrator.cookie)).status, 409);
@@ -131,9 +136,9 @@ test('registration, permissions, editorial workflows and audit',async(t)=>{
    assert.equal(publishedExperience.status, 200);
    assert.equal(publishedExperience.data.body, revision.body);
    assert.equal(publishedExperience.data.display_name, draft.display_name);
-   assert.deepEqual(Object.keys(publishedExperience.data).sort(), ['body', 'created', 'display_name', 'id', 'title']);
+   assert.deepEqual(Object.keys(publishedExperience.data).sort(), ['body', 'created', 'display_name', 'id', 'photos', 'place_name', 'title', 'visit_history_id']);
    assert.deepEqual((await call('experiences')).data, [{
-     id, title: draft.title, display_name: draft.display_name, excerpt: revision.body
+     id, title: draft.title, display_name: draft.display_name, excerpt: revision.body, photos: [], place_name: null, visit_history_id: null
    }]);
    assert.equal((await fetch(root + '/' + publicPath)).status, 200);
    assert.equal((await fetch(root + '/histories/' + id)).status, 404);
@@ -155,6 +160,107 @@ test('registration, permissions, editorial workflows and audit',async(t)=>{
    assert.equal((await call('review/' + rejected.data.id, {status: 'Rejected', note}, reviewer)).status, 200);
    assert.equal((await call('experiences/' + rejected.data.id)).status, 404);
  });
- assert.equal((await call('logout',{},member.cookie)).status,200);assert.equal((await call('me',undefined,member.cookie)).data.user,null);
+ await t.test('visit photos are re-encoded, private through approval, and removed on withdrawal', async () => {
+   const photoMember = await call('register', {email:'photo@example.test',password:'test-photo-password-123'});
+   assert.equal(photoMember.status, 200);
+   const photo = await sharp({create:{width: 48,height: 48,channels: 3,background:'#21493e'}})
+     .withMetadata({exif:{IFD0:{Artist:'Private camera owner'}}}).jpeg().toBuffer();
+   const input = {
+     kind:'experience', title:'পাথরের দেয়াল দেখে যা শিখলাম', body:'ঘুরে দেখার অভিজ্ঞতা।',
+     visit_history_id: written.data.id, place_name:'বাগেরহাট', consent:true, photo_consent:true,
+     photos:[{data:photo.toString('base64'),caption:'পূর্ব দিকের প্রবেশপথ'}]
+   };
+   assert.equal((await call('submissions', {...input, photo_consent:false}, photoMember.cookie)).status, 400);
+   const invalid = {data:Buffer.from('this is not a photo').toString('base64'), caption:'পরীক্ষার ছবি'};
+   assert.equal((await call('submissions', {...input, photos:[invalid]}, photoMember.cookie)).status, 400);
+   const submission = await call('submissions', input, photoMember.cookie);
+   assert.equal(submission.status, 201);
+   const id = submission.data.id;
+   const photoUrl = root + '/visit-photos/' + id + '/1';
+   assert.equal((await fetch(photoUrl)).status, 404);
+   assert.equal((await fetch(photoUrl, {headers:{Cookie:writer}})).status, 404);
+   const preview = await fetch(photoUrl, {headers:{Cookie:reviewer}});
+   assert.equal(preview.status, 200);
+   assert.equal(preview.headers.get('cache-control'), 'private, no-store');
+   const metadata = await sharp(Buffer.from(await preview.arrayBuffer())).metadata();
+   assert.equal(metadata.format, 'webp');
+   assert.equal(metadata.exif, undefined);
+   await call('review/' + id, {status:'Revision required',note:'বিবরণ স্পষ্ট করুন।'}, reviewer);
+   const {photos, ...revision} = input;
+   assert.equal((await call('submissions/' + id + '/resubmit', {...revision, keep_photos:true}, photoMember.cookie)).status, 200);
+   assert.equal((await call('review/' + id, {status:'Approved'}, reviewer)).status, 200);
+   assert.equal((await fetch(photoUrl)).status, 404);
+   assert.equal((await call('review/' + id, {status:'Published'}, publisher)).status, 200);
+   assert.equal((await fetch(photoUrl)).status, 200);
+   const publicVisits = (await call('experiences?history=' + written.data.id)).data;
+   assert.deepEqual(publicVisits[0].photos, [{url:'/visit-photos/' + id + '/1',caption:photos[0].caption}]);
+   assert.equal(publicVisits[0].place_name, input.place_name);
+   assert.equal((await call('experiences/' + id + '/withdraw', {}, writer)).status, 404);
+   assert.equal((await call('experiences/' + id + '/withdraw', {}, photoMember.cookie)).status, 200);
+   assert.equal((await fetch(photoUrl)).status, 404);
+   assert.equal((await fetch(photoUrl, {headers:{Cookie:reviewer}})).status, 404);
+   assert.deepEqual((await call('experiences?history=' + written.data.id)).data, []);
+ });
+ assert.equal((await call('logout',{},writer)).status,200);assert.equal((await call('me',undefined,writer)).data.user,null);
  }finally{p.kill();await new Promise(ok=>p.once('exit',ok));rmSync(dir,{recursive:true,force:true})}
+});
+
+test('invite-only registration, administrator MFA, origin checks and password rotation', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'mv-secure-'));
+  const secret = generateSecret();
+  const admin = {email:'admin@example.test',password:'test-admin-password-123'};
+  const child = spawn(process.execPath, ['server.mjs'], {env:{...process.env,
+    DATA_DIR:dir,PORT:'0',INVITE_ONLY:'1',ADMIN_EMAIL:admin.email,ADMIN_PASSWORD:admin.password,ADMIN_TOTP_SECRET:secret
+  },stdio:['ignore','pipe','inherit']});
+  try {
+    const port = await new Promise((resolve,reject) => {
+      child.stdout.on('data', chunk => {
+        const listening = String(chunk).match(/listening on (\d+)/);
+        if (listening) resolve(listening[1]);
+      });
+      child.once('exit', () => reject(new Error('Server exited')));
+    });
+    const root = 'http://127.0.0.1:' + port;
+    const call = async (path, payload, cookie, origin = root) => {
+      const response = await fetch(root + '/api/' + path, {
+        method:payload ? 'POST' : 'GET',
+        headers:{...(payload ? {'Content-Type':'application/json',Origin:origin} : {}), ...(cookie ? {Cookie:cookie} : {})},
+        body:payload ? JSON.stringify(payload) : undefined
+      });
+      return {status:response.status,data:await response.json(),cookie:response.headers.get('set-cookie')};
+    };
+    const index = await fetch(root);
+    assert.match(index.headers.get('content-security-policy'), /script-src 'self';/);
+    assert.equal((await call('login', admin, undefined, 'https://external.example')).status, 403);
+    assert.equal((await call('login', admin)).data.code, 'otp_required');
+    const otp = generateSync({secret});
+    const login = await call('login', {...admin,otp});
+    assert.equal(login.status, 200);
+    assert.match(login.cookie, /HttpOnly; SameSite=Strict; Max-Age=1800/);
+    const adminCookie = login.cookie.split(';')[0];
+    assert.equal((await call('login', {...admin,otp})).status, 401);
+    const contributor = {email:'visitor@example.test',password:'test-visitor-password-123'};
+    assert.equal((await call('register', contributor)).status, 403);
+    assert.equal((await call('admin/invites', {email:contributor.email,password:'incorrect-password'}, adminCookie)).status, 401);
+    const issued = await call('admin/invites', {email:contributor.email,password:admin.password}, adminCookie);
+    assert.equal(issued.status, 201);
+    const invite = issued.data.path.split('=')[1];
+    assert.equal((await call('register', {...contributor, email:'other@example.test',invite})).status, 403);
+    const registered = await call('register', {...contributor,invite,role:'admin'});
+    assert.equal(registered.status, 200);
+    assert.equal(registered.data.user.role, 'member');
+    const memberCookie = registered.cookie.split(';')[0];
+    assert.equal((await call('register', {...contributor,invite})).status, 403);
+    assert.equal((await call('admin/users', undefined, memberCookie)).status, 403);
+    const password = 'replacement-visitor-password';
+    assert.equal((await call('password', {password:contributor.password,newPassword:password}, memberCookie)).status, 200);
+    assert.equal((await call('me', undefined, memberCookie)).data.user, null);
+    assert.equal((await call('login', contributor)).status, 401);
+    assert.equal((await call('login', {...contributor,password})).status, 200);
+  } finally {
+    const stopped = new Promise(ok => child.once('exit', ok));
+    child.kill();
+    await stopped;
+    rmSync(dir, {recursive:true,force:true});
+  }
 });
