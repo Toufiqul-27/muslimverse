@@ -327,7 +327,7 @@ function renderExperience(experience) {
     <div class="rich-text">${paragraphMarkup(experience.body)}</div>
     <div class="actions row">
       ${experience.visit_history_id ? `<a class="button" href="/histories/${experience.visit_history_id}">জায়গাটির ইতিহাস পড়ুন</a>` : ''}
-      <button data-action="share">লিংক কপি করুন</button><span id="share-status" role="status"></span>
+      <button data-action="nativeShare">শেয়ার করুন</button><button data-action="share">লিংক কপি করুন</button><span id="share-status" role="status"></span>
     </div>
   </article>`;
 }
@@ -486,11 +486,20 @@ function showRoute(path, title = 'MuslimVerse · বাংলা ও বিশ�
   window.scrollTo(0, 0);
 }
 
+const guideDocument = app.querySelector('[data-bagerhat-guide]');
+const guideDocumentTitle = document.title;
+
 function openCurrentRoute() {
   const invite = location.hash.match(/^#invite=([a-f0-9]{64})$/)?.[1];
   if (invite) {
     history.replaceState(null, '', location.pathname + location.search);
     return go('account', {invite, afterSignIn: {page: 'experience-studio'}});
+  }
+  if (guideDocument && location.pathname.replace(/\/$/, '') === bagerhatGuidePath) {
+    if (!app.contains(guideDocument)) app.replaceChildren(guideDocument);
+    document.title = guideDocumentTitle;
+    updateActiveNav('explore');
+    return;
   }
   const match = location.pathname.match(/^\/(histories|experiences)\/(\d+)\/?$/);
   if (match) {
@@ -736,8 +745,37 @@ Promise.all([api('me'), api('config')]).then(([session, config]) => {
   updateSession(session.user);
   return openCurrentRoute();
 }).catch(() => {
-  app.textContent = 'সাইটটি লোড করা যায়নি। একটু পর আবার চেষ্টা করুন।';
+  if (!guideDocument) app.textContent = 'সাইটটি লোড করা যায়নি। একটু পর আবার চেষ্টা করুন।';
 });
+function shareablePage() {
+  const canonical = new URL(document.querySelector('link[rel=canonical]').href);
+  canonical.pathname = location.pathname.replace(/\/$/, '') || '/';
+  return {title:document.title, url:canonical.href};
+}
+
+async function copyPageLink() {
+  const {url} = shareablePage();
+  const feedback = document.querySelector('#share-status');
+  try {
+    await navigator.clipboard.writeText(url);
+    feedback.textContent = 'লিংক কপি হয়েছে।';
+  } catch {
+    feedback.textContent = url;
+  }
+}
+
+async function sharePage() {
+  if (navigator.share) {
+    try {
+      await navigator.share(shareablePage());
+      return;
+    } catch (error) {
+      if (error.name === 'AbortError') return;
+    }
+  }
+  await copyPageLink();
+}
+
 const actions = {
   go: button => go(button.dataset.page, {
     narrationParentId: button.dataset.parent ? Number(button.dataset.parent) : undefined,
@@ -769,13 +807,8 @@ const actions = {
     section?.focus({preventScroll: true});
     section?.scrollIntoView();
   },
-  share: async () => {
-    const feedback = document.querySelector('#share-status');
-    try {
-      await navigator.clipboard.writeText(location.href);
-      feedback.textContent = 'লিংক কপি হয়েছে।';
-    } catch { feedback.textContent = location.href; }
-  }
+  share: copyPageLink,
+  nativeShare: sharePage
 };
 
 document.addEventListener('click', event => {

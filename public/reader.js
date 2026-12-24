@@ -51,6 +51,9 @@ const historyPlaces = new Map([
   ['ইলিয়াস শাহের সময়ে বাংলা কীভাবে এক হলো', { place: 'বাংলার সুলতানি ইতিহাস', period: 'চতুর্দশ শতক', year: 1352 }]
 ]);
 
+const bagerhatGuidePath = '/guides/bagerhat-one-day';
+const bagerhatGuideHeading = 'বাগেরহাটে এক দিনে কী কী দেখবেন';
+
 const featuredTitles = [
   'নয়গম্বুজ মসজিদে নয়টি ভাগের পরিকল্পনা',
   'ছোট সোনা মসজিদ ও গৌড়ের স্থাপত্য',
@@ -139,6 +142,11 @@ function renderHome(experiences) {
       <figcaption><span>${photo.label}</span><span>${photoCredit(photo)}</span></figcaption>
     </figure>
   </section>
+  <section class="card pad guide-feature" aria-labelledby="bagerhat-guide-heading">
+    <div><h2 id="bagerhat-guide-heading">${bagerhatGuideHeading}</h2>
+      <p>ষাট গম্বুজ থেকে ঠাকুরদিঘি। চারটি জায়গার মানচিত্র, দেখার ক্রম আর ইতিহাস।</p></div>
+    <a class="button primary" href="${bagerhatGuidePath}">ভ্রমণপথ দেখুন</a>
+  </section>
   <section class="front-section" aria-labelledby="featured-heading">
     <div class="section-head">
       <h2 id="featured-heading">নির্বাচিত ইতিহাস</h2><a class="text-link" href="/histories">সব ইতিহাস দেখুন <span aria-hidden="true">→</span></a>
@@ -168,6 +176,7 @@ function renderCatalogue() {
   app.innerHTML = `<div class="page-intro">
       <h1>ইতিহাসের সংগ্রহ</h1>
       <p>দেশ, জায়গা বা বিষয় দিয়ে মুসলিম ঐতিহ্যের লেখা খুঁজুন।</p>
+      <a href="${bagerhatGuidePath}">${bagerhatGuideHeading}</a>
     </div>
     <div class="filters">
       <div class="wide"><label for="q">ইতিহাস খুঁজুন</label>
@@ -263,6 +272,7 @@ function renderHistory(article, visits = []) {
     <p class="kicker">${esc(label)}</p>
     <h1>${esc(article.title)}</h1>
     <div class="article-meta row"><span>${minutes} মিনিটের পাঠ</span>${article.id ? `
+      <button data-action="nativeShare" class="text-link">শেয়ার করুন</button>
       <button data-action="share" class="text-link">লিংক কপি করুন</button>
       <span id="share-status" role="status"></span>` : ''}</div>
     ${article.id ? '' : '<p class="muted article-meta">নমুনা লেখা · সম্পাদকীয় যাচাই বাকি</p>'}
@@ -275,6 +285,7 @@ function renderHistory(article, visits = []) {
     <div class="article-body rich-text">${sections.map((part, i) =>
       `<section id="reading-${i}" tabindex="-1">${part.title ? `<h2>${esc(part.title)}</h2>` : ''}${paragraphMarkup(part.text)}${i === 1 && article.model === 'nine-domes' ? domePlan() : ''}</section>`).join('')}</div>
     ${articleNarration(article, index)}
+    ${category === 'বাগেরহাট' ? `<p class="guide-prompt"><a href="${bagerhatGuidePath}">${bagerhatGuideHeading}</a></p>` : ''}
     ${sourceList.length ? `<section class="reference card pad" aria-labelledby="source-heading">
       <h2 id="source-heading">পড়ার সূত্র</h2>
       <ul>${sourceList.map(source => `<li><a href="${esc(source.url)}" target="_blank" rel="noopener">${esc(source.name)}</a></li>`).join('')}</ul>

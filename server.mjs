@@ -7,6 +7,7 @@ import {describePhotos, prepareVisitPhotos} from './photos.mjs';
 import {curateHistories, seedWorldHistories} from './history-content.mjs';
 import {isSitePage, pagePath, renderPublicPage, robots, siteOrigin, sitemap} from './site-seo.mjs';
 import {editorialCard, experienceCard} from './share-images.mjs';
+import {bagerhatGuide} from './bagerhat-guide.mjs';
 import {isMemberLogin, join, limitPublicSubmission, loginLabel, memberLogin, publicSignup, recoverMember} from './accounts.mjs';
 import {authenticationOptions, recoverAdminFactor, registerPasskey, registrationOptions, requireAdminFactor, verifyPasskey} from './passkeys.mjs';
 import {mkdirSync,readFileSync,writeFileSync,existsSync} from 'node:fs';
@@ -435,6 +436,10 @@ if (path === '/sitemap.xml') {
 if (path === '/share/muslimverse.jpg') {
   return sendPublic(res, await editorialCard(), 'image/jpeg', 'public, max-age=3600');
 }
+if (path === bagerhatGuide.cover) {
+  const card = await editorialCard({title:bagerhatGuide.heading, photo:'sixty'});
+  return sendPublic(res, card, 'image/jpeg', 'public, max-age=3600');
+}
 const shareRoute = path.match(/^\/share\/(histories|experiences)\/(\d+)\.jpg$/);
 if (shareRoute) {
   const id = Number(shareRoute[2]);
@@ -453,7 +458,7 @@ if (path === '/webauthn.js') {
 }
 const page = path === '/index.html' ? '/' : path.replace(/\/$/, '') || '/';
 if (isSitePage(page)) {
-  const entries = page === '/histories' ? await publicHistoryIndex.all()
+  const entries = page === '/histories' || page === bagerhatGuide.path ? await publicHistoryIndex.all()
     : page === '/experiences' ? await publicExperienceIndex.all() : undefined;
   return sendPage(res, page, {entries, verifyOwnership:req.headers.host?.toLowerCase() === canonicalHost});
 }
