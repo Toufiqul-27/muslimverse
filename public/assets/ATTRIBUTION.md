@@ -19,3 +19,5 @@ The Noto Sans Bengali and Noto Serif Bengali subsets are distributed under the S
 | cairo.webp | Mohammed Ali Moussa | [Al-Muizz li-Din Allah al-Fatimi Street](https://commons.wikimedia.org/wiki/File:Al-Muizz_li-Din_Allah_al-Fatimi_Street.jpg) | [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) |
 | kairouan.webp | ovancantfort | [Great Mosque of Kairouan courtyard](https://commons.wikimedia.org/wiki/File:Great_Mosque_of_Kairouan_courtyard.jpg) | [CC BY-SA 2.0](https://creativecommons.org/licenses/by-sa/2.0/) |
 | djenne.webp | Jurgen | [The Great Mosque, Djenne](https://commons.wikimedia.org/wiki/File:The_Great_Mosque,_Djenne.jpg) | [CC BY 2.0](https://creativecommons.org/licenses/by/2.0/) |
+
+Share cards use the credited photographs above with a crop, resizing and JPEG encoding. The card includes the photographer and license. The title font is a static 650-weight instance of the bundled Noto Serif Bengali font and is covered by [its SIL Open Font License](noto-serif-bengali-ofl.txt).

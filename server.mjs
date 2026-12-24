@@ -5,6 +5,8 @@ import {clientAddress, cookie, digest, fail, hashPassword, identify, issueSessio
   mfaEnabled, requireAdminOTP, requireSameOrigin, securityHeaders, sessionToken, throttle, verifyPassword} from './security.mjs';
 import {describePhotos, prepareVisitPhotos} from './photos.mjs';
 import {curateHistories, seedWorldHistories} from './history-content.mjs';
+import {isSitePage, pagePath, renderPublicPage, robots, sitemap} from './site-seo.mjs';
+import {editorialCard, experienceCard} from './share-images.mjs';
 import {isMemberLogin, join, limitPublicSubmission, loginLabel, memberLogin, publicSignup, recoverMember} from './accounts.mjs';
 import {authenticationOptions, recoverAdminFactor, registerPasskey, registrationOptions, requireAdminFactor, verifyPasskey} from './passkeys.mjs';
 import {mkdirSync,readFileSync,writeFileSync,existsSync} from 'node:fs';
@@ -81,6 +83,7 @@ const publicCols='id,title,body,ref,url,trans,audio,cat,created,parent_id';
 const contributorRoles = ['member', 'writer', 'moderator', 'reviewer', 'publisher', 'admin'];
 const publishedHistory = "kind='history' AND status='Published'";
 const publishedExperience = "kind='experience' AND status='Published' AND consent_at IS NOT NULL";
+const searchableHistory = `${publishedHistory} AND parent_id IS NULL AND body<>''`;
 const submissionCols = `${publicCols},author,status,kind,display_name,consent_at,review_note,reviewer,visit_history_id,place_name,photo_captions`;
 const publicExperienceCols = 'id,title,display_name,visit_history_id,place_name,photo_captions';
 const canViewPrivatePhoto = (user, post) => user && (user.id === post.author || (['moderator','reviewer','publisher'].includes(user.role) || hasAdminPermission(user)));
@@ -125,6 +128,25 @@ async function experienceFields(input, draft) {
   return {title, text, displayName, historyId, placeName, captions, images, consentAt: new Date().toISOString()};
 }
 
+const publicHistoryIndex = db.prepare(`SELECT id,title FROM articles WHERE ${searchableHistory} ORDER BY id`);
+const publicExperienceIndex = db.prepare(`SELECT id,title FROM articles WHERE ${publishedExperience} ORDER BY id DESC`);
+
+async function getPublicHistory(id) {
+  if (!validId(id)) fail(404, 'History not found');
+  const row = await db.prepare(`SELECT ${publicCols},editorial_key FROM articles WHERE id=? AND ${publishedHistory}`).get(id);
+  if (!row) fail(404, 'History not found');
+  return curateHistories([row])[0];
+}
+
+function sendPublic(res, content, mime, cache = 'no-cache') {
+  res.writeHead(200, {'Content-Type':mime, 'Cache-Control':cache});
+  res.end(content);
+}
+
+function sendPage(res, path, options) {
+  sendPublic(res, renderPublicPage(path, options), 'text/html; charset=utf-8');
+}
+
 function getPublicExperience(id) {
   if (!validId(id)) fail(404, 'Experience not found');
   return db.prepare(
@@ -138,7 +160,8 @@ const url = new URL(req.url, 'http://localhost');
 const path = url.pathname;
 const method = req.method;
 securityHeaders(res);
-if (method !== 'GET' && path.startsWith('/api/')) requireSameOrigin(req);
+const read = method === 'GET' || method === 'HEAD';
+if (!read && path.startsWith('/api/')) requireSameOrigin(req);
 const u = await identify(db, req);
 if(path==='/api/health'&&method==='GET'){await db.prepare('SELECT 1').get();return json(res,200,{ok:true})}
 if(path==='/api/config'&&method==='GET')return json(res,200,{writtenOnly,registrationOpen,publicSignup,requireAdminFactor,travelPhotos:true});
@@ -251,18 +274,17 @@ if (photoRoute) {
   res.writeHead(200, {'Content-Type': 'image/webp', 'Cache-Control': 'private, no-store', 'Content-Length': bytes.length});
   return res.end(bytes);
 }
-const experienceRoute = method === 'GET' && path.match(/^\/(api\/)?experiences\/(\d+)\/?$/);
+const experienceRoute = read && path.match(/^\/(api\/)?experiences\/(\d+)\/?$/);
 if (experienceRoute) {
   const experience = await getPublicExperience(Number(experienceRoute[2]));
   if (!experience) fail(404, 'Experience not found');
   if (experienceRoute[1]) return json(res, 200, presentExperience(experience));
+  return sendPage(res, pagePath('experiences', experience.id), {kind:'experiences', article:experience});
 }
-const historyRoute = method === 'GET' && path.match(/^\/histories\/(\d+)\/?$/);
+const historyRoute = read && path.match(/^\/histories\/(\d+)\/?$/);
 if (historyRoute) {
-  const id = Number(historyRoute[1]);
-  if (!validId(id)) fail(404, 'History not found');
-  const history = await db.prepare(`SELECT id FROM articles WHERE id=? AND ${publishedHistory}`).get(id);
-  if (!history) fail(404, 'History not found');
+  const history = await getPublicHistory(Number(historyRoute[1]));
+  return sendPage(res, pagePath('histories', history.id), {kind:'histories', article:history});
 }
 if(path==='/api/tasks'&&method==='GET')return json(res,200,(await db.prepare('SELECT id,title,assignee IS NOT NULL AS claimed,assignee=? AS mine FROM tasks').all(u?.id||0)));
 if(/^\/api\/tasks\/\d+$/.test(path)&&method==='POST'){requireRole(u,['member','writer','moderator','reviewer','publisher','admin']);let id=Number(path.split('/').pop());let t=(await db.prepare('SELECT * FROM tasks WHERE id=?').get(id));if(!t)fail(404,'Task not found');if(t.assignee&&t.assignee!==u.id)fail(409,'Already claimed');(await db.prepare('UPDATE tasks SET assignee=? WHERE id=?').run(t.assignee?null:u.id,id));return json(res,200,{ok:true})}
@@ -403,14 +425,39 @@ if (path === '/api/admin/invites' && method === 'POST') {
 if(path==='/api/admin/audit'&&method==='GET'){requireRole(u,['admin']);return json(res,200,(await db.prepare('SELECT * FROM audit ORDER BY id DESC LIMIT 100').all()))}
 if(/^\/media\/[a-f0-9]{48}\.mp3$/.test(path)&&method==='GET'){if(writtenOnly)fail(404,'Not found');let file=path.split('/').pop(),a=(await db.prepare('SELECT author,status FROM articles WHERE audio=?').get(file));if(!a||!(a.status==='Published'||u&&(u.id===a.author||['reviewer','publisher','admin'].includes(u.role))))fail(404,'Not found');res.writeHead(200,{'Content-Type':'audio/mpeg'});return res.end(readFileSync(resolve(dir,file)))}
 if (path.startsWith('/api/')) fail(404, 'Not found');
-if (method !== 'GET') fail(405, 'Method not allowed');
+if (!read) fail(405, 'Method not allowed');
+if (path === '/robots.txt') return sendPublic(res, robots, 'text/plain; charset=utf-8', 'public, max-age=3600');
+if (path === '/sitemap.xml') {
+  const [histories, experiences] = await Promise.all([publicHistoryIndex.all(), publicExperienceIndex.all()]);
+  return sendPublic(res, sitemap(histories, experiences), 'application/xml; charset=utf-8');
+}
+if (path === '/share/muslimverse.jpg') {
+  return sendPublic(res, await editorialCard(), 'image/jpeg', 'public, max-age=3600');
+}
+const shareRoute = path.match(/^\/share\/(histories|experiences)\/(\d+)\.jpg$/);
+if (shareRoute) {
+  const id = Number(shareRoute[2]);
+  if (!validId(id)) fail(404, 'Share image not found');
+  if (shareRoute[1] === 'histories') {
+    const history = await getPublicHistory(id);
+    return sendPublic(res, await editorialCard(history), 'image/jpeg', 'public, max-age=3600');
+  }
+  const experience = await db.prepare(`SELECT title,photo_data FROM articles WHERE id=? AND ${publishedExperience}`).get(id);
+  if (!experience) fail(404, 'Share image not found');
+  return sendPublic(res, await experienceCard(experience), 'image/jpeg', 'private, no-store');
+}
 if (path === '/webauthn.js') {
   res.writeHead(200, {'Content-Type':'text/javascript; charset=utf-8','Cache-Control':'no-cache'});
   return res.end(readFileSync(browserPasskeys));
 }
-const sitePage = path === '/' || /^\/(histories|experiences|join|community)\/?$/.test(path) || historyRoute || experienceRoute;
-const name = sitePage ? 'index.html' : path.slice(1);
-if (!/^(?:index\.html|site\.css|reader\.js|app\.js|audio[0-3]\.mp3|assets\/[a-z0-9-]+\.(?:webp|woff2))$/.test(name)) {
+const page = path === '/index.html' ? '/' : path.replace(/\/$/, '') || '/';
+if (isSitePage(page)) {
+  const entries = page === '/histories' ? await publicHistoryIndex.all()
+    : page === '/experiences' ? await publicExperienceIndex.all() : undefined;
+  return sendPage(res, page, {entries});
+}
+const name = path.slice(1);
+if (!/^(?:site\.css|reader\.js|app\.js|audio[0-3]\.mp3|assets\/[a-z0-9-]+\.(?:webp|woff2))$/.test(name)) {
   fail(404, 'Not found');
 }
 const file = resolve('public', name);

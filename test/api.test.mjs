@@ -42,6 +42,15 @@ test('registration, permissions, editorial workflows and audit',async(t)=>{
  const written=await call('submissions',{...draft,trans:'',audio:''},writer);assert.equal(written.status,201);
  const historyPage = root + '/histories/' + written.data.id;
  assert.equal((await fetch(historyPage)).status, 404);
+ const seoOrigin = 'https://muslimverse.cc.cd';
+ const coverPath = '/share/histories/' + written.data.id + '.jpg';
+ const sitemap = async () => {
+   const response = await fetch(root + '/sitemap.xml');
+   assert.equal(response.headers.get('content-type'), 'application/xml; charset=utf-8');
+   return response.text();
+ };
+ assert.equal((await sitemap()).includes(seoOrigin + '/histories/' + written.data.id + '<'), false);
+ assert.equal((await fetch(root + coverPath)).status, 404);
  assert.equal((await call('submissions',{...draft,body:'',audio:'',trans:''},writer)).status,400);
  assert.equal((await call('submissions',{...draft,body:'',trans:''},writer)).status,400);
 
@@ -54,6 +63,22 @@ test('registration, permissions, editorial workflows and audit',async(t)=>{
  assert.equal((await call('review/' + written.data.id, { status: 'Published' }, reviewer)).status, 403);
  assert.equal((await call('review/' + written.data.id, { status: 'Published' }, publisher)).status, 200);
  assert.equal((await fetch(historyPage)).status, 200);
+ const publishedPage = await (await fetch(historyPage + '?utm_source=test')).text();
+ assert.ok(publishedPage.includes('<title>' + draft.title + ' | MuslimVerse' + '</title>'));
+ assert.ok(publishedPage.includes('<link rel="canonical" href="' + seoOrigin + '/histories/' + written.data.id + '">'));
+ assert.ok(publishedPage.includes('<meta name="description" content="Test body">'));
+ assert.ok(publishedPage.includes('<meta property="og:image" content="' + seoOrigin + coverPath + '">'));
+ assert.ok(publishedPage.includes('<h1>' + draft.title + '</h1>'));
+ assert.ok((await sitemap()).includes('<loc>' + seoOrigin + '/histories/' + written.data.id + '</loc>'));
+ const robots = await (await fetch(root + '/robots.txt')).text();
+ assert.ok(robots.includes('Sitemap: ' + seoOrigin + '/sitemap.xml'));
+ assert.ok(!(await sitemap()).includes(seoOrigin + '/join'));
+ assert.ok((await (await fetch(root + '/join')).text()).includes('name="robots" content="noindex, follow"'));
+ const card = await fetch(root + coverPath);
+ assert.equal(card.status, 200);
+ assert.equal(card.headers.get('content-type'), 'image/jpeg');
+ const {width,height} = await sharp(Buffer.from(await card.arrayBuffer())).metadata();
+ assert.deepEqual([width,height], [1200,630]);
 
  const narration = await call('submissions', linkedDraft, narrator.cookie);
  assert.equal(narration.status, 201);
@@ -177,7 +202,9 @@ test('registration, permissions, editorial workflows and audit',async(t)=>{
    assert.equal(submission.status, 201);
    const id = submission.data.id;
    const photoUrl = root + '/visit-photos/' + id + '/1';
+   const sharePath = '/share/experiences/' + id + '.jpg';
    assert.equal((await fetch(photoUrl)).status, 404);
+   assert.equal((await fetch(root + sharePath, {headers:{Cookie:reviewer}})).status, 404);
    assert.equal((await fetch(photoUrl, {headers:{Cookie:writer}})).status, 404);
    const preview = await fetch(photoUrl, {headers:{Cookie:reviewer}});
    assert.equal(preview.status, 200);
@@ -192,6 +219,10 @@ test('registration, permissions, editorial workflows and audit',async(t)=>{
    assert.equal((await fetch(photoUrl)).status, 404);
    assert.equal((await call('review/' + id, {status:'Published'}, publisher)).status, 200);
    assert.equal((await fetch(photoUrl)).status, 200);
+   const sharePhoto = await fetch(root + sharePath);
+   assert.equal(sharePhoto.status, 200);
+   assert.equal(sharePhoto.headers.get('cache-control'), 'private, no-store');
+   assert.ok((await sitemap()).includes('<loc>' + seoOrigin + '/experiences/' + id + '</loc>'));
    const publicVisits = (await call('experiences?history=' + written.data.id)).data;
    assert.deepEqual(publicVisits[0].photos, [{url:'/visit-photos/' + id + '/1',caption:photos[0].caption}]);
    assert.equal(publicVisits[0].place_name, input.place_name);
@@ -199,6 +230,8 @@ test('registration, permissions, editorial workflows and audit',async(t)=>{
    assert.equal((await call('experiences/' + id + '/withdraw', {}, photoMember.cookie)).status, 200);
    assert.equal((await fetch(photoUrl)).status, 404);
    assert.equal((await fetch(photoUrl, {headers:{Cookie:reviewer}})).status, 404);
+   assert.equal((await fetch(root + sharePath)).status, 404);
+   assert.equal((await sitemap()).includes('<loc>' + seoOrigin + '/experiences/' + id + '</loc>'), false);
    assert.deepEqual((await call('experiences?history=' + written.data.id)).data, []);
  });
  assert.equal((await call('logout',{},writer)).status,200);assert.equal((await call('me',undefined,writer)).data.user,null);

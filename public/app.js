@@ -522,14 +522,14 @@ async function go(page, options = {}) {
     }
     if (page === 'experience') {
       const experience = await api('experiences/' + options.experienceId);
-      showRoute('/experiences/' + experience.id, experience.title + ' — Muslimverse');
+      showRoute('/experiences/' + experience.id, experience.title + ' | MuslimVerse');
       updateActiveNav(page);
       renderExperience(experience);
       return;
     }
     if (page === 'experiences') {
       const experiences = await api('experiences');
-      showRoute('/experiences', 'মানুষের অভিজ্ঞতা — Muslimverse');
+      showRoute('/experiences', 'পাঠকের ভ্রমণ ডায়েরি ও ছবি | MuslimVerse');
       updateActiveNav(page);
       renderExperiences(experiences);
       return;
@@ -577,12 +577,13 @@ async function go(page, options = {}) {
     if (page === 'article') {
       const article = data[selected];
       if (article.id) options = {...options, visits: await api('experiences?history=' + article.id)};
-      showRoute(article.id ? '/histories/' + article.id : '/', article.title + ' — MuslimVerse');
+      showRoute(article.id ? '/histories/' + article.id : '/', article.title + ' | MuslimVerse');
     } else if (page === 'explore') {
       const country = new URLSearchParams(location.search).get('country');
-      showRoute('/histories' + (country ? '?country=' + encodeURIComponent(country) : ''), 'ইতিহাসের সংগ্রহ — MuslimVerse');
+      showRoute('/histories' + (country ? '?country=' + encodeURIComponent(country) : ''), 'বাংলা ও বিশ্বের মুসলিম ইতিহাস | MuslimVerse');
     } else if (page === 'join' || page === 'community') {
-      showRoute('/' + page, 'MuslimVerse');
+      showRoute('/' + page, page === 'join'
+        ? 'অ্যাকাউন্ট খুলুন | MuslimVerse' : 'অবদানের নীতি ও গোপনীয়তা | MuslimVerse');
     } else if (!['account', 'experience-studio'].includes(page)) {
       showRoute('/');
     }
