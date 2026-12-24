@@ -9,6 +9,11 @@ test('registration, permissions, editorial workflows and audit',async(t)=>{
  try{const port=await new Promise((ok,bad)=>{let timer=setTimeout(()=>bad(Error('startup timed out')),5000);p.stdout.on('data',d=>{let m=String(d).match(/listening on (\d+)/);if(m){clearTimeout(timer);ok(m[1])}});p.once('exit',()=>{clearTimeout(timer);bad(Error('server exited'))})});let root='http://127.0.0.1:'+port;
  const call=async(path,body,cookie)=>{let r=await fetch(root+'/api/'+path,{method:body===undefined?'GET':'POST',headers:{...(body!==undefined?{'Content-Type':'application/json'}:{}),...(cookie?{Cookie:cookie}:{})},body:body===undefined?undefined:JSON.stringify(body)});return {status:r.status,data:await r.json(),cookie:r.headers.get('set-cookie')?.split(';')[0]}};
  assert.equal((await fetch(root)).status,200);assert.equal((await call('articles')).data.length,0);assert.equal((await call('admin/users')).status,401);
+ const catalogue = await fetch(root + '/histories');
+ assert.equal(catalogue.status, 200);
+ assert.match(await catalogue.text(), /href="\/site\.css"/);
+ const stylesheet = await fetch(root + '/site.css');
+ assert.equal(stylesheet.headers.get('content-type'), 'text/css; charset=utf-8');
  const member=await call('register',{email:'writer@example.test',password:'test-writer-password-123',role:'admin'});assert.equal(member.data.user.role,'member');assert.equal((await call('admin/users',undefined,member.cookie)).status,403);
  const admin=await call('login',{email:'admin@example.test',password:'test-admin-password-123'});assert.equal(admin.data.user.role,'admin');
  assert.equal((await call('tasks/1',{},member.cookie)).status,200);assert.equal((await call('tasks/1',{},admin.cookie)).status,409);
@@ -31,6 +36,8 @@ test('registration, permissions, editorial workflows and audit',async(t)=>{
  const publisher = publisherAccount.cookie;
 
  const written=await call('submissions',{...draft,trans:'',audio:''},member.cookie);assert.equal(written.status,201);
+ const historyPage = root + '/histories/' + written.data.id;
+ assert.equal((await fetch(historyPage)).status, 404);
  assert.equal((await call('submissions',{...draft,body:'',audio:'',trans:''},member.cookie)).status,400);
  assert.equal((await call('submissions',{...draft,body:'',trans:''},member.cookie)).status,400);
 
@@ -38,9 +45,11 @@ test('registration, permissions, editorial workflows and audit',async(t)=>{
  assert.equal((await call('submissions', linkedDraft, narrator.cookie)).status, 400);
  assert.equal((await call('review/' + written.data.id, { status: 'Approved' }, publisher)).status, 403);
  assert.equal((await call('review/' + written.data.id, { status: 'Approved' }, reviewer)).status, 200);
+ assert.equal((await fetch(historyPage)).status, 404);
  assert.equal((await call('articles')).data.some(article => article.id === written.data.id), false);
  assert.equal((await call('review/' + written.data.id, { status: 'Published' }, reviewer)).status, 403);
  assert.equal((await call('review/' + written.data.id, { status: 'Published' }, publisher)).status, 200);
+ assert.equal((await fetch(historyPage)).status, 200);
 
  const narration = await call('submissions', linkedDraft, narrator.cookie);
  assert.equal(narration.status, 201);
@@ -127,6 +136,7 @@ test('registration, permissions, editorial workflows and audit',async(t)=>{
      id, title: draft.title, display_name: draft.display_name, excerpt: revision.body
    }]);
    assert.equal((await fetch(root + '/' + publicPath)).status, 200);
+   assert.equal((await fetch(root + '/histories/' + id)).status, 404);
    assert.equal((await call('articles')).data.some(article => article.id === id), false);
    assert.equal((await call('submissions', {...linkedDraft, parent_id: id}, narrator.cookie)).status, 400);
    assert.ok((await call('admin/audit', undefined, admin.cookie)).data.some(event =>

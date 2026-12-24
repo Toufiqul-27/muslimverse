@@ -22,7 +22,16 @@ const secure=(process.env.COOKIE_SECURE==='1'||process.env.NODE_ENV==='productio
 const attempts=new Map();
 const publicCols='id,title,body,ref,url,trans,audio,cat,created,parent_id';
 const contributorRoles = ['member', 'writer', 'moderator', 'reviewer', 'publisher', 'admin'];
+const publishedHistory = "kind='history' AND status='Published'";
 const publishedExperience = "kind='experience' AND status='Published' AND consent_at IS NOT NULL";
+const assetTypes = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.webp': 'image/webp',
+  '.woff2': 'font/woff2',
+  '.mp3': 'audio/mpeg'
+};
 
 function experienceFields(input) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) fail(400, 'Invalid experience');
@@ -49,7 +58,7 @@ if(path==='/api/config'&&method==='GET')return json(res,200,{writtenOnly,registr
 if(path==='/api/me'&&method==='GET')return json(res,200,{user:u||null});
 if(['/api/register','/api/login'].includes(path)&&method==='POST'){const ip=req.socket.remoteAddress;for(const [key,val] of attempts)if(val.until<Date.now())attempts.delete(key);let a=attempts.get(ip)||{count:0,until:Date.now()+60000};if(a.until<Date.now())a={count:0,until:Date.now()+60000};a.count++;attempts.set(ip,a);if(a.count>15)fail(429,'Try again later');let b=await body(req),email=field(b.email,'email',254).toLowerCase(),password=field(b.password,'password',128);if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)||password.length<12)fail(400,'Valid email and 12-character password required');if(path.endsWith('register')){if(!registrationOpen)fail(403,'Public registration is temporarily closed');if((await db.prepare('SELECT id FROM users WHERE email=?').get(email)))fail(409,'Account already exists');(await db.prepare('INSERT INTO users(email,hash) VALUES(?,?)').run(email,hash(password)))}const account=(await db.prepare('SELECT * FROM users WHERE email=?').get(email));if(!account||!verify(password,account.hash))fail(401,'Invalid credentials');let t=randomBytes(32).toString('hex');(await db.prepare('INSERT INTO sessions VALUES(?,?,?)').run(digest(t),account.id,Date.now()+86400000*7));return json(res,200,{user:{id:account.id,email,role:account.role}},{'Set-Cookie':cookie(t)+'; Max-Age=604800'})}
 if(path==='/api/logout'&&method==='POST'){const t=(req.headers.cookie||'').match(/mv_session=([a-f0-9]{64})/)?.[1];if(t)(await db.prepare('DELETE FROM sessions WHERE token=?').run(digest(t)));return json(res,200,{ok:true},{'Set-Cookie':cookie('')+'; Max-Age=0'})}
-if(path==='/api/articles'&&method==='GET')return json(res,200,(await db.prepare(`SELECT ${publicCols} FROM articles WHERE status='Published' AND kind='history' ORDER BY id`).all()));
+if(path==='/api/articles'&&method==='GET')return json(res,200,(await db.prepare(`SELECT ${publicCols} FROM articles WHERE ${publishedHistory} ORDER BY id`).all()));
 if (path === '/api/experiences' && method === 'GET') {
   const experiences = await db.prepare(
     `SELECT id,title,display_name,SUBSTR(body,1,180) AS excerpt FROM articles WHERE ${publishedExperience} ORDER BY id DESC`
@@ -61,6 +70,13 @@ if (experienceRoute) {
   const experience = await getPublicExperience(Number(experienceRoute[2]));
   if (!experience) fail(404, 'Experience not found');
   if (experienceRoute[1]) return json(res, 200, experience);
+}
+const historyRoute = method === 'GET' && path.match(/^\/histories\/(\d+)\/?$/);
+if (historyRoute) {
+  const id = Number(historyRoute[1]);
+  if (!Number.isInteger(id) || id < 1 || id > 2_147_483_647) fail(404, 'History not found');
+  const history = await db.prepare(`SELECT id FROM articles WHERE id=? AND ${publishedHistory}`).get(id);
+  if (!history) fail(404, 'History not found');
 }
 if(path==='/api/tasks'&&method==='GET')return json(res,200,(await db.prepare('SELECT id,title,assignee IS NOT NULL AS claimed,assignee=? AS mine FROM tasks').all(u?.id||0)));
 if(/^\/api\/tasks\/\d+$/.test(path)&&method==='POST'){requireRole(u,['member','writer','moderator','reviewer','publisher','admin']);let id=Number(path.split('/').pop());let t=(await db.prepare('SELECT * FROM tasks WHERE id=?').get(id));if(!t)fail(404,'Task not found');if(t.assignee&&t.assignee!==u.id)fail(409,'Already claimed');(await db.prepare('UPDATE tasks SET assignee=? WHERE id=?').run(t.assignee?null:u.id,id));return json(res,200,{ok:true})}
@@ -140,6 +156,17 @@ if(path==='/api/admin/users'&&method==='GET'){requireRole(u,['admin']);return js
 if(/^\/api\/admin\/users\/\d+$/.test(path)&&method==='POST'){requireRole(u,['admin']);let id=Number(path.split('/').pop()),b=await body(req);if(id===u.id||!['member','writer','moderator','reviewer','publisher'].includes(b.role))fail(400,'Invalid role change');(await db.prepare("UPDATE users SET role=? WHERE id=? AND role!='admin'").run(b.role,id));await audit(u.id,'role:'+b.role,id);return json(res,200,{ok:true})}
 if(path==='/api/admin/audit'&&method==='GET'){requireRole(u,['admin']);return json(res,200,(await db.prepare('SELECT * FROM audit ORDER BY id DESC LIMIT 100').all()))}
 if(/^\/media\/[a-f0-9]{48}\.mp3$/.test(path)&&method==='GET'){if(writtenOnly)fail(404,'Not found');let file=path.split('/').pop(),a=(await db.prepare('SELECT author,status FROM articles WHERE audio=?').get(file));if(!a||!(a.status==='Published'||u&&(u.id===a.author||['reviewer','publisher','admin'].includes(u.role))))fail(404,'Not found');res.writeHead(200,{'Content-Type':'audio/mpeg'});return res.end(readFileSync(resolve(dir,file)))}
-if(path.startsWith('/api/'))fail(404,'Not found');if(method!=='GET')fail(405,'Method not allowed');let name=path==='/'||path==='/experiences'||path==='/experiences/'||experienceRoute?'index.html':path.slice(1);if(!/^(index\.html|audio[0-3]\.mp3)$/.test(name))fail(404,'Not found');let file=resolve('public',name);if(!existsSync(file))fail(404,'Not found');res.writeHead(200,{'Content-Type':extname(file)==='.mp3'?'audio/mpeg':'text/html; charset=utf-8'});res.end(readFileSync(file));
+if (path.startsWith('/api/')) fail(404, 'Not found');
+if (method !== 'GET') fail(405, 'Method not allowed');
+const sitePage = path === '/' || /^\/(histories|experiences)\/?$/.test(path) || historyRoute || experienceRoute;
+const name = sitePage ? 'index.html' : path.slice(1);
+if (!/^(?:index\.html|site\.css|reader\.js|app\.js|audio[0-3]\.mp3|assets\/[a-z0-9-]+\.(?:webp|woff2))$/.test(name)) {
+  fail(404, 'Not found');
+}
+const file = resolve('public', name);
+if (!existsSync(file)) fail(404, 'Not found');
+const cache = name.startsWith('assets/') ? 'public, max-age=86400' : 'no-cache';
+res.writeHead(200, {'Content-Type': assetTypes[extname(file)], 'Cache-Control': cache});
+res.end(readFileSync(file));
 }catch(e){if(!res.headersSent)json(res,e.status||500,{error:e.status?e.message:'Internal error'});else res.end();if(!e.status)console.error(e)}});
 server.listen(Number(process.env.PORT||3000),process.env.HOST||(process.env.NODE_ENV==='production'?'0.0.0.0':'127.0.0.1'),()=>console.log('Muslimverse listening on '+server.address().port));
