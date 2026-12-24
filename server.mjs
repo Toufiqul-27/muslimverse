@@ -1,29 +1,88 @@
 import http from 'node:http';
 import {openDatabase} from './database.mjs';
-import {randomBytes,scryptSync,timingSafeEqual,createHash} from 'node:crypto';
+import {randomBytes} from 'node:crypto';
+import {clientAddress, cookie, digest, fail, hashPassword, identify, issueSession,
+  mfaEnabled, requireAdminOTP, requireSameOrigin, securityHeaders, sessionToken, throttle, verifyPassword} from './security.mjs';
+import {describePhotos, prepareVisitPhotos} from './photos.mjs';
+import {curateHistories, seedWorldHistories} from './history-content.mjs';
 import {mkdirSync,readFileSync,writeFileSync,existsSync} from 'node:fs';
 import {resolve,extname} from 'node:path';
 const dir=resolve(process.env.DATA_DIR||'storage');
 const writtenOnly=process.env.WRITTEN_ONLY==='1'||process.env.NODE_ENV==='production';
 const registrationOpen = process.env.INVITE_ONLY !== '1';
 const db=await openDatabase();
-const hash=p=>{let salt=randomBytes(16).toString('hex');return salt+':'+scryptSync(p,salt,64).toString('hex')};
-const verify=(p,h)=>{let [salt,key]=h.split(':');return timingSafeEqual(Buffer.from(key,'hex'),scryptSync(p,salt,64))};
-const digest=t=>createHash('sha256').update(t).digest('hex');
-const audit=async(u,a,t)=>(await db.prepare('INSERT INTO audit(actor,action,target) VALUES(?,?,?)').run(u,a,t));
-if(process.env.ADMIN_EMAIL&&process.env.ADMIN_PASSWORD){if(process.env.ADMIN_PASSWORD.length<12)throw Error('ADMIN_PASSWORD must contain at least 12 characters');(await db.prepare("INSERT OR IGNORE INTO users(email,hash,role) VALUES(?,?,'admin')").run(process.env.ADMIN_EMAIL.toLowerCase(),hash(process.env.ADMIN_PASSWORD)))}
+if (process.env.NODE_ENV === 'production' || process.env.EDITORIAL_STARTER === '1') await seedWorldHistories(db);
+const audit = (userId, action, target) => db.prepare('INSERT INTO audit(actor,action,target) VALUES(?,?,?)').run(userId, action, target);
+const adminEmail = process.env.ADMIN_EMAIL?.trim().toLowerCase();
+if (adminEmail && process.env.ADMIN_PASSWORD) {
+  const existing = await db.prepare('SELECT id FROM users WHERE email=?').get(adminEmail);
+  if (!existing) {
+    if (process.env.ADMIN_PASSWORD.length < 12) throw Error('ADMIN_PASSWORD must contain at least 12 characters');
+    await db.prepare("INSERT OR IGNORE INTO users(email,hash,role) VALUES(?,?,'admin')")
+      .run(adminEmail, await hashPassword(process.env.ADMIN_PASSWORD));
+  }
+}
 const json=(res,status,data,headers={})=>{res.writeHead(status,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store',...headers});res.end(JSON.stringify(data))};
-const fail=(status,message)=>{throw Object.assign(Error(message),{status})};
-const body=async req=>{let chunks=[],n=0;for await(const c of req){n+=c.length;if(n>15_000_000)fail(413,'Request too large');chunks.push(c)}try{return JSON.parse(Buffer.concat(chunks).toString())}catch{fail(400,'Invalid JSON')}};
+const body = async (req, limit = 100_000) => {
+  if ((req.headers['content-type'] || '').split(';')[0].trim() !== 'application/json') fail(415, 'Send an application/json request');
+  if (Number(req.headers['content-length']) > limit) fail(413, 'Request too large');
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of req.iterator({destroyOnReturn: false})) {
+    size += chunk.length;
+    if (size > limit) fail(413, 'Request too large');
+    chunks.push(chunk);
+  }
+  try {
+    const parsed = JSON.parse(Buffer.concat(chunks).toString());
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed;
+  } catch {}
+  fail(400, 'Invalid JSON object');
+};
 const field=(v,n,max=20000)=>{if(typeof v!=='string'||!v.trim()||v.length>max)fail(400,'Invalid '+n);return v.trim()};
-const user=async req=>{let token=(req.headers.cookie||'').match(/(?:^|; )mv_session=([a-f0-9]{64})(?:;|$)/)?.[1];return token?(await db.prepare('SELECT u.id,u.email,u.role FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token=? AND expires>?').get(digest(token),Date.now())):null};
 const requireRole=(u,roles)=>{if(!u)fail(401,'Sign in required');if(!roles.includes(u.role))fail(403,'Permission denied')};
-const secure=(process.env.COOKIE_SECURE==='1'||process.env.NODE_ENV==='production')?'; Secure':'';const cookie=t=>`mv_session=${t}; Path=/; HttpOnly; SameSite=Strict${secure}`;
-const attempts=new Map();
+const validId = id => Number.isInteger(id) && id > 0 && id <= 2_147_483_647;
+const emailOf = value => {
+  const email = field(value, 'email', 254).toLowerCase();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) fail(400, 'Enter a valid email');
+  return email;
+};
+const passwordOf = value => {
+  if (typeof value !== 'string' || value.length < 12 || value.length > 128) fail(400, 'Use a password with 12 to 128 characters');
+  return value;
+};
+const changePassword = async (user, data, address) => {
+  throttle('password:user:' + user.id, 5, 600_000);
+  throttle('password:ip:' + address, 20, 600_000);
+  const account = await db.prepare('SELECT hash FROM users WHERE id=?').get(user.id);
+  const current = passwordOf(data.password);
+  const replacement = passwordOf(data.newPassword);
+  if (replacement === current) fail(400, 'Choose a different password');
+  if (!account || !await verifyPassword(current, account.hash)) fail(401, 'Invalid credentials');
+  const result = await db.prepare('UPDATE users SET hash=? WHERE id=? AND hash=?')
+    .run(await hashPassword(replacement), user.id, account.hash);
+  if (!result.changes) fail(409, 'Password changed. Sign in again.');
+  await db.prepare('DELETE FROM sessions WHERE user_id=?').run(user.id);
+  await audit(user.id, 'change_password', user.id);
+};
 const publicCols='id,title,body,ref,url,trans,audio,cat,created,parent_id';
 const contributorRoles = ['member', 'writer', 'moderator', 'reviewer', 'publisher', 'admin'];
 const publishedHistory = "kind='history' AND status='Published'";
 const publishedExperience = "kind='experience' AND status='Published' AND consent_at IS NOT NULL";
+const submissionCols = `${publicCols},author,status,kind,display_name,consent_at,review_note,reviewer,visit_history_id,place_name,photo_captions`;
+const publicExperienceCols = 'id,title,display_name,visit_history_id,place_name,photo_captions';
+const canViewPrivatePhoto = (user, post) => user && (user.id === post.author || ['moderator','reviewer','publisher','admin'].includes(user.role));
+
+function presentExperience(row) {
+  const {photo_captions, ...experience} = row;
+  return {...experience, photos: describePhotos(row.id, photo_captions)};
+}
+
+async function checkAdminPassword(user, password) {
+  throttle('admin:confirm:' + user.id, 8, 600_000);
+  const account = await db.prepare('SELECT hash FROM users WHERE id=?').get(user.id);
+  if (!account || !await verifyPassword(passwordOf(password), account.hash)) fail(401, 'Invalid credentials');
+}
 const assetTypes = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
@@ -33,7 +92,7 @@ const assetTypes = {
   '.mp3': 'audio/mpeg'
 };
 
-function experienceFields(input) {
+async function experienceFields(input, draft) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) fail(400, 'Invalid experience');
   if (input.consent !== true) fail(400, 'Please give permission to publish your experience');
   if (input.audio || input.trans || input.parent_id != null) fail(400, 'Experiences are written contributions');
@@ -41,59 +100,139 @@ function experienceFields(input) {
   const text = field(input.body, 'experience');
   const name = typeof input.display_name === 'string' ? input.display_name.trim() : input.display_name;
   const displayName = name == null || name === '' ? null : field(name, 'display name', 80);
-  return { title, text, displayName, consentAt: new Date().toISOString() };
+  const historyId = input.visit_history_id ?? null;
+  if (historyId !== null && (!validId(historyId) || !await db.prepare(
+    `SELECT id FROM articles WHERE id=? AND ${publishedHistory} AND parent_id IS NULL AND body<>''`
+  ).get(historyId))) fail(400, 'Select a published history');
+  const place = typeof input.place_name === 'string' ? input.place_name.trim() : input.place_name;
+  const placeName = place == null || place === '' ? null : field(place, 'place name', 100);
+  if (input.keep_photos === true && (!draft || input.photos !== undefined)) fail(400, 'Choose whether to keep or replace photos');
+  const {captions, images} = input.keep_photos === true
+    ? {captions: draft.photo_captions, images: draft.photo_data}
+    : await prepareVisitPhotos(input.photos ?? [], input.photo_consent, field);
+  return {title, text, displayName, historyId, placeName, captions, images, consentAt: new Date().toISOString()};
 }
 
 function getPublicExperience(id) {
-  if (!Number.isInteger(id) || id < 1 || id > 2_147_483_647) fail(404, 'Experience not found');
+  if (!validId(id)) fail(404, 'Experience not found');
   return db.prepare(
-    `SELECT id,title,body,display_name,created FROM articles WHERE id=? AND ${publishedExperience}`
+    `SELECT ${publicExperienceCols},body,created FROM articles WHERE id=? AND ${publishedExperience}`
   ).get(id);
 }
 
-const server=http.createServer(async(req,res)=>{try{const path=new URL(req.url,'http://localhost').pathname,method=req.method,u=await user(req);res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('Referrer-Policy','no-referrer');res.setHeader('X-Frame-Options','DENY');
-if(path.startsWith('/api/')&&method!=='GET'&&req.headers['sec-fetch-site']==='cross-site')fail(403,'Cross-site request blocked');
+const server=http.createServer(async (req, res) => {
+try {
+const url = new URL(req.url, 'http://localhost');
+const path = url.pathname;
+const method = req.method;
+securityHeaders(res);
+if (method !== 'GET' && path.startsWith('/api/')) requireSameOrigin(req);
+const u = await identify(db, req);
 if(path==='/api/health'&&method==='GET'){await db.prepare('SELECT 1').get();return json(res,200,{ok:true})}
-if(path==='/api/config'&&method==='GET')return json(res,200,{writtenOnly,registrationOpen});
+if(path==='/api/config'&&method==='GET')return json(res,200,{writtenOnly,registrationOpen,travelPhotos:true});
 if(path==='/api/me'&&method==='GET')return json(res,200,{user:u||null});
-if(['/api/register','/api/login'].includes(path)&&method==='POST'){const ip=req.socket.remoteAddress;for(const [key,val] of attempts)if(val.until<Date.now())attempts.delete(key);let a=attempts.get(ip)||{count:0,until:Date.now()+60000};if(a.until<Date.now())a={count:0,until:Date.now()+60000};a.count++;attempts.set(ip,a);if(a.count>15)fail(429,'Try again later');let b=await body(req),email=field(b.email,'email',254).toLowerCase(),password=field(b.password,'password',128);if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)||password.length<12)fail(400,'Valid email and 12-character password required');if(path.endsWith('register')){if(!registrationOpen)fail(403,'Public registration is temporarily closed');if((await db.prepare('SELECT id FROM users WHERE email=?').get(email)))fail(409,'Account already exists');(await db.prepare('INSERT INTO users(email,hash) VALUES(?,?)').run(email,hash(password)))}const account=(await db.prepare('SELECT * FROM users WHERE email=?').get(email));if(!account||!verify(password,account.hash))fail(401,'Invalid credentials');let t=randomBytes(32).toString('hex');(await db.prepare('INSERT INTO sessions VALUES(?,?,?)').run(digest(t),account.id,Date.now()+86400000*7));return json(res,200,{user:{id:account.id,email,role:account.role}},{'Set-Cookie':cookie(t)+'; Max-Age=604800'})}
-if(path==='/api/logout'&&method==='POST'){const t=(req.headers.cookie||'').match(/mv_session=([a-f0-9]{64})/)?.[1];if(t)(await db.prepare('DELETE FROM sessions WHERE token=?').run(digest(t)));return json(res,200,{ok:true},{'Set-Cookie':cookie('')+'; Max-Age=0'})}
-if(path==='/api/articles'&&method==='GET')return json(res,200,(await db.prepare(`SELECT ${publicCols} FROM articles WHERE ${publishedHistory} ORDER BY id`).all()));
+if (['/api/login', '/api/register'].includes(path) && method === 'POST') {
+  throttle('auth:ip:' + clientAddress(req), 25);
+  const input = await body(req, 2048);
+  const email = emailOf(input.email);
+  const password = passwordOf(input.password);
+  throttle('auth:email:' + email, 12, 600_000);
+  if (path === '/api/register') {
+    const invite = typeof input.invite === 'string' && /^[a-f0-9]{64}$/.test(input.invite) ? digest(input.invite) : null;
+    // An invite binds to a unique email. Concurrent claims cannot create a second account.
+    if (!registrationOpen) {
+      const active = invite && await db.prepare('SELECT email FROM contributor_invites WHERE token_hash=? AND expires>?')
+        .get(invite, Date.now());
+      if (!active || active.email !== email) fail(403, 'A valid invitation for this email is required');
+    }
+    const created = await db.prepare("INSERT INTO users(email,hash) VALUES(?,?) ON CONFLICT(email) DO NOTHING")
+      .run(email, await hashPassword(password));
+    if (!created.changes) fail(409, 'Unable to register. Try signing in.');
+    if (invite) await db.prepare('DELETE FROM contributor_invites WHERE token_hash=? AND email=?').run(invite, email);
+  }
+  const account = await db.prepare('SELECT id,email,role,hash FROM users WHERE email=?').get(email);
+  if (!await verifyPassword(password, account?.hash) || !account) fail(401, 'Invalid credentials');
+  if (account.role === 'admin') {
+    if (mfaEnabled && email !== adminEmail) fail(403, 'Administrator verification is unavailable for this account');
+    await requireAdminOTP(db, account, input.otp);
+    await audit(account.id, 'admin_sign_in', account.id);
+  }
+  const newCookie = await issueSession(db, account, sessionToken(req));
+  return json(res, 200, {user:{id: account.id, email, role: account.role}}, {'Set-Cookie': newCookie});
+}
+if (path === '/api/logout' && method === 'POST') {
+  const token = sessionToken(req);
+  if (token) await db.prepare('DELETE FROM sessions WHERE token=?').run(digest(token));
+  return json(res, 200, {ok:true}, {'Set-Cookie': cookie('', 0)});
+}
+if (path === '/api/password' && method === 'POST') {
+  requireRole(u, contributorRoles);
+  await changePassword(u, await body(req, 2048), clientAddress(req));
+  return json(res, 200, {ok:true}, {'Set-Cookie': cookie('', 0)});
+}
+if (path === '/api/articles' && method === 'GET') {
+  const articles = await db.prepare(`SELECT ${publicCols},editorial_key FROM articles WHERE ${publishedHistory} ORDER BY id`).all();
+  return json(res, 200, curateHistories(articles));
+}
 if (path === '/api/experiences' && method === 'GET') {
-  const experiences = await db.prepare(
-    `SELECT id,title,display_name,SUBSTR(body,1,180) AS excerpt FROM articles WHERE ${publishedExperience} ORDER BY id DESC`
-  ).all();
-  return json(res, 200, experiences);
+  const filter = url.searchParams.get('history');
+  const id = Number(filter);
+  if (filter !== null && !validId(id)) fail(400, 'Invalid history');
+  const select = `SELECT ${publicExperienceCols},SUBSTR(body,1,180) AS excerpt FROM articles WHERE ${publishedExperience}`;
+  const order = ' ORDER BY id DESC LIMIT 60';
+  const experiences = filter === null
+    ? await db.prepare(select + order).all()
+    : await db.prepare(select + ' AND visit_history_id=?' + order).all(id);
+  return json(res, 200, experiences.map(presentExperience));
+}
+const photoRoute = method === 'GET' && path.match(/^\/visit-photos\/(\d+)\/([1-3])$/);
+if (photoRoute) {
+  const id = Number(photoRoute[1]);
+  if (!validId(id)) fail(404, 'Photo not found');
+  const post = await db.prepare("SELECT status,consent_at,author,photo_data FROM articles WHERE kind='experience' AND id=?").get(id);
+  const visible = post?.status === 'Published' && Boolean(post.consent_at);
+  if (!post || (!visible && !canViewPrivatePhoto(u, post))) fail(404, 'Photo not found');
+  const data = JSON.parse(post.photo_data)[Number(photoRoute[2]) - 1];
+  if (!data) fail(404, 'Photo not found');
+  const bytes = Buffer.from(data, 'base64');
+  res.writeHead(200, {'Content-Type': 'image/webp', 'Cache-Control': 'private, no-store', 'Content-Length': bytes.length});
+  return res.end(bytes);
 }
 const experienceRoute = method === 'GET' && path.match(/^\/(api\/)?experiences\/(\d+)\/?$/);
 if (experienceRoute) {
   const experience = await getPublicExperience(Number(experienceRoute[2]));
   if (!experience) fail(404, 'Experience not found');
-  if (experienceRoute[1]) return json(res, 200, experience);
+  if (experienceRoute[1]) return json(res, 200, presentExperience(experience));
 }
 const historyRoute = method === 'GET' && path.match(/^\/histories\/(\d+)\/?$/);
 if (historyRoute) {
   const id = Number(historyRoute[1]);
-  if (!Number.isInteger(id) || id < 1 || id > 2_147_483_647) fail(404, 'History not found');
+  if (!validId(id)) fail(404, 'History not found');
   const history = await db.prepare(`SELECT id FROM articles WHERE id=? AND ${publishedHistory}`).get(id);
   if (!history) fail(404, 'History not found');
 }
 if(path==='/api/tasks'&&method==='GET')return json(res,200,(await db.prepare('SELECT id,title,assignee IS NOT NULL AS claimed,assignee=? AS mine FROM tasks').all(u?.id||0)));
 if(/^\/api\/tasks\/\d+$/.test(path)&&method==='POST'){requireRole(u,['member','writer','moderator','reviewer','publisher','admin']);let id=Number(path.split('/').pop());let t=(await db.prepare('SELECT * FROM tasks WHERE id=?').get(id));if(!t)fail(404,'Task not found');if(t.assignee&&t.assignee!==u.id)fail(409,'Already claimed');(await db.prepare('UPDATE tasks SET assignee=? WHERE id=?').run(t.assignee?null:u.id,id));return json(res,200,{ok:true})}
-if(path==='/api/submissions'&&method==='GET'){requireRole(u,contributorRoles);return json(res,200,['member','writer'].includes(u.role)?(await db.prepare('SELECT * FROM articles WHERE author=?').all(u.id)):(await db.prepare('SELECT * FROM articles ORDER BY id DESC').all()))}
+if (path === '/api/submissions' && method === 'GET') {
+  requireRole(u, contributorRoles);
+  const list = ['member','writer'].includes(u.role)
+    ? await db.prepare(`SELECT ${submissionCols} FROM articles WHERE author=? ORDER BY id DESC`).all(u.id)
+    : await db.prepare(`SELECT ${submissionCols} FROM articles ORDER BY id DESC`).all();
+  return json(res, 200, list.map(presentExperience));
+}
 if (path === '/api/submissions' && method === 'POST') {
   requireRole(u, contributorRoles);
-  const b = await body(req);
-  if (!b || typeof b !== 'object' || Array.isArray(b)) fail(400, 'Invalid submission');
+  throttle('submit:' + u.id, 12, 600_000);
+  const b = await body(req, writtenOnly ? 6_150_000 : 15_000_000);
   if (b.kind === 'experience') {
-    const { title, text, displayName, consentAt } = experienceFields(b);
+    const {title, text, displayName, consentAt, historyId, placeName, captions, images} = await experienceFields(b);
     const result = await db.prepare(
-      `INSERT INTO articles(author,title,body,ref,url,trans,audio,cat,kind,display_name,consent_at)
-       VALUES(?,?,?,'','','','','Personal experience','experience',?,?)`
-    ).run(u.id, title, text, displayName, consentAt);
+      `INSERT INTO articles(author,title,body,ref,url,trans,audio,cat,kind,display_name,consent_at,visit_history_id,place_name,photo_captions,photo_data)
+       VALUES(?,?,?,'','','','','Personal experience','experience',?,?,?,?,?,?)`
+    ).run(u.id, title, text, displayName, consentAt, historyId, placeName, captions, images);
     const id = Number(result.lastInsertRowid);
     await audit(u.id, 'submit', id);
-    return json(res, 201, { id });
+    return json(res, 201, {id});
   }
   if (b.kind !== undefined && b.kind !== 'history') fail(400, 'Invalid contribution type');
   if (writtenOnly && (b.audio || b.trans || b.parent_id)) fail(400, 'Audio submissions are temporarily disabled');
@@ -102,17 +241,19 @@ const resubmissionRoute = method === 'POST' && path.match(/^\/api\/submissions\/
 if (resubmissionRoute) {
   requireRole(u, contributorRoles);
   const id = Number(resubmissionRoute[1]);
-  if (!Number.isInteger(id) || id < 1 || id > 2_147_483_647) fail(404, 'Experience not found');
+  if (!validId(id)) fail(404, 'Experience not found');
   const experience = await db.prepare(
-    "SELECT status FROM articles WHERE id=? AND author=? AND kind='experience'"
+    "SELECT status,photo_captions,photo_data FROM articles WHERE id=? AND author=? AND kind='experience'"
   ).get(id, u.id);
   if (!experience) fail(404, 'Experience not found');
   if (experience.status !== 'Revision required') fail(409, 'Only experiences returned for revision can be resubmitted');
-  const { title, text, displayName, consentAt } = experienceFields(await body(req));
+  throttle('submit:' + u.id, 12, 600_000);
+  const {title, text, displayName, consentAt, historyId, placeName, captions, images} =
+    await experienceFields(await body(req, 6_150_000), experience);
   const result = await db.prepare(
-    `UPDATE articles SET title=?,body=?,display_name=?,consent_at=?,status='Under review',reviewer=NULL,review_note=NULL
+    `UPDATE articles SET title=?,body=?,display_name=?,consent_at=?,visit_history_id=?,place_name=?,photo_captions=?,photo_data=?,status='Under review',reviewer=NULL,review_note=NULL
       WHERE id=? AND author=? AND kind='experience' AND status='Revision required'`
-  ).run(title, text, displayName, consentAt, id, u.id);
+  ).run(title, text, displayName, consentAt, historyId, placeName, captions, images, id, u.id);
   if (!result.changes) fail(409, 'Submission status changed');
   await audit(u.id, 'resubmit', id);
   return json(res, 200, { id });
@@ -120,8 +261,9 @@ if (resubmissionRoute) {
 if(/^\/api\/review\/\d+$/.test(path)&&method==='POST'){
   requireRole(u,['reviewer','publisher','admin']);
   const id = Number(path.split('/').pop());
+  if (!validId(id)) fail(404, 'Submission not found');
   const { status, note } = await body(req);
-  const article = await db.prepare('SELECT * FROM articles WHERE id=?').get(id);
+  const article = await db.prepare('SELECT author,status,kind,reviewer,review_note,consent_at FROM articles WHERE id=?').get(id);
   if (!article) fail(404, 'Submission not found');
   if (article.author === u.id) fail(403, 'Cannot review own work');
 
@@ -152,8 +294,53 @@ if(/^\/api\/review\/\d+$/.test(path)&&method==='POST'){
   await audit(u.id, status, id);
   return json(res, 200, {ok:true});
 }
-if(path==='/api/admin/users'&&method==='GET'){requireRole(u,['admin']);return json(res,200,(await db.prepare('SELECT id,email,role FROM users').all()))}
-if(/^\/api\/admin\/users\/\d+$/.test(path)&&method==='POST'){requireRole(u,['admin']);let id=Number(path.split('/').pop()),b=await body(req);if(id===u.id||!['member','writer','moderator','reviewer','publisher'].includes(b.role))fail(400,'Invalid role change');(await db.prepare("UPDATE users SET role=? WHERE id=? AND role!='admin'").run(b.role,id));await audit(u.id,'role:'+b.role,id);return json(res,200,{ok:true})}
+const withdrawal = method === 'POST' && path.match(/^\/api\/experiences\/(\d+)\/withdraw$/);
+if (withdrawal) {
+  requireRole(u, contributorRoles);
+  const id = Number(withdrawal[1]);
+  if (!validId(id)) fail(404, 'Experience not found');
+  const experience = await db.prepare("SELECT author FROM articles WHERE id=? AND kind='experience'").get(id);
+  if (!experience || (u.id !== experience.author && u.role !== 'admin')) fail(404, 'Experience not found');
+  const result = await db.prepare(
+    "UPDATE articles SET status='Withdrawn',consent_at=NULL,photo_data='[]',photo_captions='[]' WHERE id=? AND kind='experience' AND status<>'Withdrawn'"
+  ).run(id);
+  if (result.changes) await audit(u.id, 'withdraw_experience', id);
+  return json(res, 200, {ok:true});
+}
+if (path === '/api/admin/users' && method === 'GET') {
+  requireRole(u, ['admin']);
+  return json(res, 200, await db.prepare('SELECT id,email,role FROM users ORDER BY id DESC LIMIT 250').all());
+}
+const roleRoute = method === 'POST' && path.match(/^\/api\/admin\/users\/(\d+)$/);
+if (roleRoute) {
+  requireRole(u, ['admin']);
+  const id = Number(roleRoute[1]);
+  const b = await body(req, 2048);
+  if (!validId(id) || id === u.id || !contributorRoles.slice(0, -1).includes(b.role)) fail(400, 'Invalid role change');
+  await checkAdminPassword(u, b.password);
+  const changed = await db.prepare("UPDATE users SET role=? WHERE id=? AND role!='admin' AND role<>?")
+    .run(b.role, id, b.role);
+  if (changed.changes) {
+    await db.prepare('DELETE FROM sessions WHERE user_id=?').run(id);
+    await audit(u.id, 'role:' + b.role, id);
+  }
+  return json(res, 200, {ok:true});
+}
+if (path === '/api/admin/invites' && method === 'POST') {
+  requireRole(u, ['admin']);
+  const input = await body(req, 2048);
+  const email = emailOf(input.email);
+  await checkAdminPassword(u, input.password);
+  if (await db.prepare('SELECT id FROM users WHERE email=?').get(email)) fail(409, 'This email already has an account');
+  const token = randomBytes(32).toString('hex');
+  const now = Date.now();
+  const expires = now + 48 * 60 * 60 * 1000;
+  await db.prepare('DELETE FROM contributor_invites WHERE expires<?').run(now);
+  await db.prepare('INSERT INTO contributor_invites(token_hash,email,expires,created_by) VALUES(?,?,?,?)')
+    .run(digest(token), email, expires, u.id);
+  await audit(u.id, 'create_invite', null);
+  return json(res, 201, {path: '/#invite=' + token, expires});
+}
 if(path==='/api/admin/audit'&&method==='GET'){requireRole(u,['admin']);return json(res,200,(await db.prepare('SELECT * FROM audit ORDER BY id DESC LIMIT 100').all()))}
 if(/^\/media\/[a-f0-9]{48}\.mp3$/.test(path)&&method==='GET'){if(writtenOnly)fail(404,'Not found');let file=path.split('/').pop(),a=(await db.prepare('SELECT author,status FROM articles WHERE audio=?').get(file));if(!a||!(a.status==='Published'||u&&(u.id===a.author||['reviewer','publisher','admin'].includes(u.role))))fail(404,'Not found');res.writeHead(200,{'Content-Type':'audio/mpeg'});return res.end(readFileSync(resolve(dir,file)))}
 if (path.startsWith('/api/')) fail(404, 'Not found');
@@ -168,5 +355,7 @@ if (!existsSync(file)) fail(404, 'Not found');
 const cache = name.startsWith('assets/') ? 'public, max-age=86400' : 'no-cache';
 res.writeHead(200, {'Content-Type': assetTypes[extname(file)], 'Cache-Control': cache});
 res.end(readFileSync(file));
-}catch(e){if(!res.headersSent)json(res,e.status||500,{error:e.status?e.message:'Internal error'});else res.end();if(!e.status)console.error(e)}});
+}catch(e){if(!res.headersSent)json(res,e.status||500,{error:e.status?e.message:'Internal error',code:e.code});else res.end();if(!e.status)console.error('Request failed:', e.code || e.name)}});
+server.requestTimeout = 20_000;
+server.headersTimeout = 12_000;
 server.listen(Number(process.env.PORT||3000),process.env.HOST||(process.env.NODE_ENV==='production'?'0.0.0.0':'127.0.0.1'),()=>console.log('Muslimverse listening on '+server.address().port));

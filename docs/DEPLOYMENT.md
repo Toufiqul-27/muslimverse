@@ -1,26 +1,25 @@
-# Manual deployment — written-history preview
+# Deploy MuslimVerse on Render
 
-Deploy on Render first (same-origin frontend/API); Vercel is optional, not needed for the initial launch. The app uses SQLite locally and PostgreSQL when DATABASE_URL is provided. Production refuses to start without a database URL. Audio upload/playback and public registration are disabled in the Render configuration. Existing audio code remains for future local development. No AI voice service or payments.
+Render serves the website and API together. The backend opens a direct PostgreSQL connection to Supabase. The local development database is SQLite.
 
-1. Create a Supabase Free project. In Connect choose the session pooler connection string (IPv4 compatible), require SSL, and replace the password placeholder securely. Do not paste this into GitHub or chat. Use a fresh dedicated database: schema creation is automatic; existing local SQLite rows are NOT transferred. Keep the project private: enable RLS on all application tables, and revoke anon/authenticated access (see security SQL below). The backend uses the database connection, not browser keys.
-2. On Render use New Blueprint from the GitHub repository; choose the free instance. Enter DATABASE_URL, ADMIN_EMAIL and a unique ADMIN_PASSWORD of at least 12 characters in the secret fields. Do not enable any paid option. The bootstrap password only creates a new admin; changing it does not reset an existing admin.
-3. Verify /api/health returns {"ok":true}. Open the root URL and sign in as admin. Keep registration disabled until email verification, anti-abuse controls and moderation policy are tested. For a private test, temporarily set INVITE_ONLY=0, register a separate reviewer/writer account, then set it back to 1. Do not solicit personal data or launch a public community before review.
-4. Verify persistence after restart, reference validation, moderation, and that uploads are refused. Rotate/remove bootstrap password after successful setup; retain recovery access securely.
-5. Resend verification/reset are NOT implemented yet; configure a verified sending domain only when implementing those flows. Vercel static hosting with API rewrites can be added once an actual Render URL is available; do not deploy the static frontend alone as if it were functional.
+1. Use a dedicated Supabase project. Copy the session pooler connection string from its Connect panel. Configure TLS with full server-certificate verification using the Supabase CA or the system CA that validates your pooler. Store the database URL in Render Environment. Keep credentials and certificate settings out of GitHub.
+2. In Render, deploy the repository blueprint with `NODE_ENV=production`, `INVITE_ONLY=1` and `COOKIE_SECURE=1`. Set `ADMIN_EMAIL` and a strong, unique `ADMIN_PASSWORD` for the first startup. Bootstrap creates an admin only for a fresh email. Existing admins change their password in Account. That action revokes all of their sessions.
+3. Keep the service on the Render HTTPS URL or set `PUBLIC_ORIGIN` to the canonical HTTPS address after attaching a custom domain. The application validates browser request origins and sets secure, HTTP-only session cookies.
+4. Check `/api/health`, `/histories` and `/experiences`. Make a contributor invitation from Admin. Review a test visit with a separate reviewer and publish it with a separate publisher. Verify it as a guest, then withdraw the test submission. Photos are stored in PostgreSQL and remain available with their posts across Render restarts.
+5. Have the owner enable admin MFA before a public launch. Keep contributor registration invite-only until account verification and recovery are ready. Add a site privacy and photo moderation policy before inviting outside contributors.
 
-Run in Supabase SQL editor after first startup (before sharing the URL):
+## Admin authenticator
 
-```sql
-ALTER TABLE public.users ENABLE ROW LEVEL SECURITY;
-REVOKE ALL ON public.users FROM anon, authenticated;
-ALTER TABLE public.sessions ENABLE ROW LEVEL SECURITY;
-REVOKE ALL ON public.sessions FROM anon, authenticated;
-ALTER TABLE public.articles ENABLE ROW LEVEL SECURITY;
-REVOKE ALL ON public.articles FROM anon, authenticated;
-ALTER TABLE public.audit ENABLE ROW LEVEL SECURITY;
-REVOKE ALL ON public.audit FROM anon, authenticated;
-ALTER TABLE public.tasks ENABLE ROW LEVEL SECURITY;
-REVOKE ALL ON public.tasks FROM anon, authenticated;
+With the project dependencies installed locally, the owner can generate a unique secret on their own device.
+
+```bash
+node --input-type=module -e 'import {generateSecret} from "otplib"; process.stdout.write(generateSecret({length:20})+"\n")'
 ```
 
-Free plans can sleep or pause. Back up the database independently. The four historical examples are not expert-verified. No public launch until security review, email verification/reset, privacy policy and editorial review are complete.
+Add the base32 secret as a time-based entry in the owner's authenticator app. Name the entry MuslimVerse. Save the same value in the Render secret environment variable `ADMIN_TOTP_SECRET`. Use six digits with a 30-second period. Keep a protected recovery copy with the account owner. Once configured, the admin must use a new authenticator code to sign in. Existing password-only admin sessions expire immediately. Confirm the owner can sign in after changing the environment. Keep the Render account protected because it controls the MFA setting.
+
+The admin session lasts 30 minutes. Creating a contributor invitation and changing a role each require the admin password again. Invitations expire after 48 hours and are tied to a specific email. Deliver an invitation link directly to the intended person, and use Account to change a platform password. Remove the bootstrap `ADMIN_PASSWORD` from Render after the owner has working access. Keep `ADMIN_EMAIL` for the authenticator setting.
+
+## Supabase
+
+Startup enables row-level security on the app tables with access through the backend database role. Keep browser Data API roles without policies on these tables. The app does not use the Supabase Data API. After confirming that any other service on the project also works without the API, its owner can disable it in Supabase. Keep independent database backups and monitor space used by contributor photos.
