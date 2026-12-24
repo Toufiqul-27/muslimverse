@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs';
+import { bagerhatGuide, isBagerhatHistory, renderBagerhatGuide } from './bagerhat-guide.mjs';
 
 export const siteOrigin = 'https://muslimverse.cc.cd';
 const siteName = 'MuslimVerse';
@@ -7,6 +8,11 @@ const searchVerification = 'KlCCSkyWrMcscFoojO4pxgq0cV6byXQU8c55Iek3Ues';
 const template = readFileSync(new URL('./public/index.html', import.meta.url), 'utf8');
 const defaultCover = '/share/muslimverse.jpg';
 const pages = {
+  [bagerhatGuide.path]: {
+    title: bagerhatGuide.heading + ' | MuslimVerse',
+    heading: bagerhatGuide.heading,
+    description: bagerhatGuide.description
+  },
   '/': {
     title: 'MuslimVerse · বাংলা ও বিশ্বের মুসলিম ঐতিহ্য',
     heading: 'মুসলিম ঐতিহ্য, বাংলা থেকে বিশ্বে',
@@ -116,18 +122,23 @@ function articleSeo(kind, row) {
       <h1>${escapeMarkup(row.title)}</h1>
       ${prose(text)}
       ${pageSource(row)}
+      ${kind === 'histories' && isBagerhatHistory(row.title)
+        ? `<p><a href="${bagerhatGuide.path}">${bagerhatGuide.heading}</a></p>` : ''}
     </article>`
   };
 }
 
 function staticSeo(path, entries) {
   const page = pages[path];
+  if (path === bagerhatGuide.path) return {...page, path, cover:bagerhatGuide.cover, coverAlt:bagerhatGuide.heading,
+    type:'article', body:renderBagerhatGuide(entries || [])};
+  const guideLink = `<a href="${bagerhatGuide.path}">${bagerhatGuide.heading}</a>`;
   const links = path === '/'
-    ? '<ul><li><a href="/histories">ইতিহাসের সংগ্রহ</a></li><li><a href="/experiences">ভ্রমণ ডায়েরি</a></li></ul>'
+    ? `<ul><li>${guideLink}</li><li><a href="/histories">ইতিহাসের সংগ্রহ</a></li><li><a href="/experiences">ভ্রমণ ডায়েরি</a></li></ul>`
     : entries?.length ? `<ul>${entries.map(row =>
       `<li><a href="${pagePath(path.slice(1), row.id)}">${escapeMarkup(row.title)}</a></li>`).join('\n')}</ul>` : '';
   return {...page, path, cover:defaultCover, coverAlt:'MuslimVerse · বাংলা ও বিশ্বের মুসলিম ঐতিহ্য',
-    type:'website', body:`<section class="article rich-text"><h1>${page.heading}</h1><p>${page.description}</p>${links}</section>`};
+    type:'website', body:`<section class="article rich-text"><h1>${page.heading}</h1><p>${page.description}</p>${path === '/histories' ? `<p>${guideLink}</p>` : ''}${links}</section>`};
 }
 
 function renderHead(seo, verifyOwnership) {

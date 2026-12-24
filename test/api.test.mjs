@@ -44,11 +44,22 @@ test('registration, permissions, editorial workflows and audit',async(t)=>{
  assert.equal((await fetch(historyPage)).status, 404);
  const seoOrigin = 'https://muslimverse.cc.cd';
  const coverPath = '/share/histories/' + written.data.id + '.jpg';
+ const guidePath = '/guides/bagerhat-one-day';
+ const guideResponse = await fetch(root + guidePath + '?utm_source=facebook');
+ assert.equal(guideResponse.status, 200);
+ const guide = await guideResponse.text();
+ assert.match(guide, /<h1>বাগেরহাটে এক দিনে কী কী দেখবেন<\/h1>/);
+ assert.ok(guide.includes('<link rel="canonical" href="' + seoOrigin + guidePath + '">'));
+ assert.equal([...guide.matchAll(/maps\/search/g)].length, 4);
+ assert.equal((await fetch(root + '/share/bagerhat-one-day.jpg')).headers.get('content-type'), 'image/jpeg');
+ assert.ok((await (await fetch(root)).text()).includes('href="' + guidePath + '"'));
+
  const sitemap = async () => {
    const response = await fetch(root + '/sitemap.xml');
    assert.equal(response.headers.get('content-type'), 'application/xml; charset=utf-8');
    return response.text();
  };
+ assert.ok((await sitemap()).includes('<loc>' + seoOrigin + guidePath + '</loc>'));
  assert.equal((await sitemap()).includes(seoOrigin + '/histories/' + written.data.id + '<'), false);
  assert.equal((await fetch(root + coverPath)).status, 404);
  assert.equal((await call('submissions',{...draft,body:'',audio:'',trans:''},writer)).status,400);
