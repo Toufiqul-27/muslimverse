@@ -5,13 +5,14 @@ import {clientAddress, cookie, digest, fail, hashPassword, identify, issueSessio
   mfaEnabled, requireAdminOTP, requireSameOrigin, securityHeaders, sessionToken, throttle, verifyPassword} from './security.mjs';
 import {describePhotos, prepareVisitPhotos} from './photos.mjs';
 import {curateHistories, seedWorldHistories} from './history-content.mjs';
-import {isSitePage, pagePath, renderPublicPage, robots, sitemap} from './site-seo.mjs';
+import {isSitePage, pagePath, renderPublicPage, robots, siteOrigin, sitemap} from './site-seo.mjs';
 import {editorialCard, experienceCard} from './share-images.mjs';
 import {isMemberLogin, join, limitPublicSubmission, loginLabel, memberLogin, publicSignup, recoverMember} from './accounts.mjs';
 import {authenticationOptions, recoverAdminFactor, registerPasskey, registrationOptions, requireAdminFactor, verifyPasskey} from './passkeys.mjs';
 import {mkdirSync,readFileSync,writeFileSync,existsSync} from 'node:fs';
 import {resolve,extname} from 'node:path';
 const dir=resolve(process.env.DATA_DIR||'storage');
+const canonicalHost = new URL(siteOrigin).host;
 const writtenOnly=process.env.WRITTEN_ONLY==='1'||process.env.NODE_ENV==='production';
 const registrationOpen = process.env.INVITE_ONLY !== '1' && process.env.NODE_ENV !== 'production';
 const browserPasskeys = new URL('./node_modules/@simplewebauthn/browser/dist/bundle/index.umd.min.js', import.meta.url);
@@ -454,7 +455,7 @@ const page = path === '/index.html' ? '/' : path.replace(/\/$/, '') || '/';
 if (isSitePage(page)) {
   const entries = page === '/histories' ? await publicHistoryIndex.all()
     : page === '/experiences' ? await publicExperienceIndex.all() : undefined;
-  return sendPage(res, page, {entries});
+  return sendPage(res, page, {entries, verifyOwnership:req.headers.host?.toLowerCase() === canonicalHost});
 }
 const name = path.slice(1);
 if (!/^(?:site\.css|reader\.js|app\.js|audio[0-3]\.mp3|assets\/[a-z0-9-]+\.(?:webp|woff2))$/.test(name)) {

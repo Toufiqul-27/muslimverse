@@ -2,6 +2,8 @@ import { readFileSync } from 'node:fs';
 
 export const siteOrigin = 'https://muslimverse.cc.cd';
 const siteName = 'MuslimVerse';
+// This public tag verifies the canonical URL-prefix property in Search Console.
+const searchVerification = 'KlCCSkyWrMcscFoojO4pxgq0cV6byXQU8c55Iek3Ues';
 const template = readFileSync(new URL('./public/index.html', import.meta.url), 'utf8');
 const defaultCover = '/share/muslimverse.jpg';
 const pages = {
@@ -128,7 +130,7 @@ function staticSeo(path, entries) {
     type:'website', body:`<section class="article rich-text"><h1>${page.heading}</h1><p>${page.description}</p>${links}</section>`};
 }
 
-function renderHead(seo) {
+function renderHead(seo, verifyOwnership) {
   const tag = (kind, key, value) => `<meta ${kind}="${key}" content="${escapeMarkup(value)}">`;
   const property = (key, value) => tag('property', key, value);
   const meta = (key, value) => tag('name', key, value);
@@ -137,6 +139,7 @@ function renderHead(seo) {
   return [
     `<title>${escapeMarkup(seo.title)}</title>`,
     meta('description', seo.description),
+    ...(verifyOwnership ? [meta('google-site-verification', searchVerification)] : []),
     `<link rel="canonical" href="${escapeMarkup(canonical)}">`,
     ...(seo.noindex ? [meta('robots', 'noindex, follow')] : []),
     property('og:type', seo.type),
@@ -158,9 +161,9 @@ function renderHead(seo) {
   ].join('\n  ');
 }
 
-export function renderPublicPage(path, {kind, article, entries} = {}) {
+export function renderPublicPage(path, {kind, article, entries, verifyOwnership = false} = {}) {
   const seo = article ? articleSeo(kind, article) : staticSeo(path, entries);
-  return template.replace(/<!-- page:(head|body) -->/g, (_, part) => part === 'head' ? renderHead(seo) : seo.body);
+  return template.replace(/<!-- page:(head|body) -->/g, (_, part) => part === 'head' ? renderHead(seo, path === '/' && verifyOwnership) : seo.body);
 }
 
 export function sitemap(histories, experiences) {
